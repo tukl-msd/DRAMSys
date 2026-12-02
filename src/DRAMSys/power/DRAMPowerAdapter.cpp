@@ -45,7 +45,10 @@
 #include <DRAMUtils/util/types.h>
 
 #include <cassert>
+#include <cmath>
 #include <cstdlib>
+#include <type_traits>
+#include <utility>
 
 namespace DRAMSys
 {
@@ -116,6 +119,50 @@ void DRAMPowerAdapter::handleTransaction(std::size_t logicalChannel,
     std::visit([&](auto& var)
                { return var.doCommand(logicalChannel, physicalChannel, trans, command, delay); },
                DRAMPower);
+}
+
+namespace
+{
+
+template <typename T, typename = void>
+struct has_setInterfaceEnabled : std::false_type
+{
+};
+template <typename T>
+struct has_setInterfaceEnabled<
+    T,
+    std::void_t<decltype(std::declval<T&>().setInterfaceEnabled(
+        std::declval<std::size_t>(), std::declval<DRAMPower::timestamp_t>(), std::declval<bool>()))>>
+    : std::true_type
+{
+};
+template <typename T>
+inline constexpr bool has_setInterfaceEnabled_v = has_setInterfaceEnabled<T>::value;
+
+} // namespace
+
+void DRAMPowerAdapter::setInterfaceEnabled(std::size_t physicalChannel,
+                                           bool enabled,
+                                           const sc_core::sc_time& delay)
+{
+    auto timestamp =
+        static_cast<DRAMPower::timestamp_t>(std::lround((sc_core::sc_time_stamp() + delay) / tCK));
+
+    std::visit(
+        [&](auto& var)
+        {
+            using T = std::decay_t<decltype(var)>;
+            if constexpr (has_setInterfaceEnabled_v<T>)
+            {
+                var.setInterfaceEnabled(physicalChannel, timestamp, enabled);
+            }
+            else if (!enabled)
+            {
+                SC_REPORT_FATAL("DRAMPowerAdapter",
+                                "Standard does not support disabling its interface");
+            }
+        },
+        DRAMPower);
 }
 
 void DRAMPowerAdapter::serialize(std::ostream& stream) const
