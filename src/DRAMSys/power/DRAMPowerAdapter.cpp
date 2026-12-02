@@ -107,12 +107,15 @@ void DRAMPowerAdapter::updateStats()
     stats.averagePower = data.averagePower;
 }
 
-void DRAMPowerAdapter::handleTransaction(std::size_t channel,
+void DRAMPowerAdapter::handleTransaction(std::size_t logicalChannel,
+                                         std::size_t physicalChannel,
                                          const tlm::tlm_generic_payload& trans,
                                          Command command,
                                          const sc_core::sc_time& delay)
 {
-    std::visit([&](auto& var) { return var.doCommand(channel, trans, command, delay); }, DRAMPower);
+    std::visit([&](auto& var)
+               { return var.doCommand(logicalChannel, physicalChannel, trans, command, delay); },
+               DRAMPower);
 }
 
 void DRAMPowerAdapter::serialize(std::ostream& stream) const

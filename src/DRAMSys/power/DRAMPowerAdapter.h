@@ -105,7 +105,10 @@ private:
     } stats;
 
 public:
-    void handleTransaction(std::size_t channel,
+    // logicalChannel: channel the command belongs to (selects the core / bank state)
+    // physicalChannel: channel the command is transmitted on (selects the interface)
+    void handleTransaction(std::size_t logicalChannel,
+                           std::size_t physicalChannel,
                            const tlm::tlm_generic_payload& trans,
                            Command command,
                            const sc_core::sc_time& delay);
