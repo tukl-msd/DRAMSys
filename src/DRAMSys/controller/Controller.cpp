@@ -461,7 +461,7 @@ void Controller::controllerMethod()
                 powerDownManagers[rank]->triggerEntry();
 
             auto delay = config.phyDelayFw;
-            CommandExtension ext{command};
+            CommandExtension ext{command, static_cast<Channel>(controllerID)};
             trans->set_extension<CommandExtension>(&ext);
             iSocket->b_transport(*trans, delay);
             trans->clear_extension<CommandExtension>();
@@ -580,7 +580,8 @@ void Controller::b_transport(tlm_generic_payload& trans, sc_time& delay)
     trans.set_extension<ControllerExtension>(&controllerExt);
 
     // Create dummy command for b_transport
-    CommandExtension ext{trans.is_write() ? Command::WR : Command::RD};
+    CommandExtension ext{trans.is_write() ? Command::WR : Command::RD,
+                         static_cast<Channel>(controllerID)};
     trans.set_extension<CommandExtension>(&ext);
     iSocket->b_transport(trans, delay);
     trans.clear_extension<CommandExtension>();
