@@ -63,7 +63,12 @@ void Dram::b_transport([[maybe_unused]] int id,
 #ifdef USE_DRAMPOWER
     if (power)
     {
-        (*DRAMPowerMappings)[id]->handleTransaction(id, trans, ext->command, delay);
+        // logical channel: channel (controller) the command belongs to -> core
+        // physical channel: Phy socket the command arrived on -> interface
+        auto logicalChannel = static_cast<std::size_t>(ext->channel);
+        auto physicalChannel = static_cast<std::size_t>(id);
+        (*DRAMPowerMappings)[logicalChannel]->handleTransaction(
+            logicalChannel, physicalChannel, trans, ext->command, delay);
     }
 #endif
 

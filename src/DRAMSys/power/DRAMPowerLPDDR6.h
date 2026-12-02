@@ -1,7 +1,6 @@
 #ifndef DRAMPowerLPDDR6_H
 #define DRAMPowerLPDDR6_H
 
-#include "DRAMSys/power/DRAMPowerTypes.h"
 #include "DRAMSys/common/Deserialize.h"
 #include "DRAMSys/common/Serialize.h"
 #include "DRAMSys/common/dramExtensions.h"
@@ -15,6 +14,9 @@
 #include <DRAMPower/standards/lpddr6/types.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
 #include <systemc>
 #include <tlm>
 
@@ -22,6 +24,12 @@
 namespace DRAMSys
 {
 
+// One object models one LPDDR6 channel consisting of two sub-channels (SC0/SC1), i.e. two
+// DRAMSys channels. Each sub-channel has its own core and its own interface.
+//
+// The object is agnostic of the efficiency mode: the Phy decides on which physical sub-channel
+// a command is transmitted. The core is selected by the logical channel (the sub-channel the
+// command belongs to), the interface by the physical channel.
 class DRAMPowerLPDDR6 : public Deserialize, public Serialize {
 // Public type definitions
 public:
@@ -35,52 +43,27 @@ public:
     using CalcInterface_t = typename Standard_t::CalcInterface_t;
 
 // Public constructors / assignment operators
-    DRAMPowerLPDDR6(const DRAMUtilsMemSpec_t& memSpec, const DRAMPower::config::SimConfig& config, EfficiencyMode mode = EfficiencyMode::NormalMode)
+    DRAMPowerLPDDR6(const DRAMUtilsMemSpec_t& memSpec, const DRAMPower::config::SimConfig& config)
         : memSpec(memSpec)
         , tCK(sc_core::sc_time(memSpec.memtimingspec.tCK, sc_core::SC_SEC))
         , groupsPerRank(memSpec.memarchitecturespec.nbrOfBankGroups)
         , banksPerRank(memSpec.memarchitecturespec.nbrOfBanks)
         , cores{Core_t(memSpec), Core_t(memSpec)}
         , interfaces{Interface_t(memSpec, config), Interface_t(memSpec, config)}
-        , mode(mode)
     {}
 
 // Public member functions:
-    void setEfficiencyMode(DRAMPower::timestamp_t timestamp, EfficiencyMode mode) {
-        this->mode = mode;
-        Interface_t& interface = interfaces[1];
-        switch(mode) {
-            case EfficiencyMode::NormalMode:
-                if (!interface.isEnabled()) interface.enable(timestamp);
-                break;
-            case EfficiencyMode::EfficiencyMode:
-                if (interface.isEnabled()) interface.disable(timestamp);
-                break;
-        }
-    }
-
-    EfficiencyMode getEfficiencyMode() const {
-        return mode;
-    }
-
     static constexpr std::size_t getInterfaceCount()  {
         return NUMINTERFACES;
     }
 
-    void doCommand(std::size_t channel, const DRAMPower::LPDDR6Command& command) {
-        channel %= NUMINTERFACES;
-        cores[channel].doCommand(command);
-        switch (mode) {
-            case EfficiencyMode::NormalMode:
-                interfaces[channel].doCommand(command);
-                break;
-            case EfficiencyMode::EfficiencyMode:
-                interfaces[0].doCommand(command);
-                break;
-        }
+    void doCommand(std::size_t logicalChannel, std::size_t physicalChannel, const DRAMPower::LPDDR6Command& command) {
+        cores[logicalChannel % NUMINTERFACES].doCommand(command);
+        interfaces[physicalChannel % NUMINTERFACES].doCommand(command);
     }
 
-    void doCommand([[maybe_unused]] std::size_t channel,
+    void doCommand(std::size_t logicalChannel,
+                     std::size_t physicalChannel,
                      const tlm::tlm_generic_payload& trans,
                      Command dramCommand,
                      const sc_core::sc_time& delay) {
@@ -107,14 +90,16 @@ public:
         target.rank = rank;
         target.row = row;
         target.column = column;
-        target.subChannel = EfficiencyMode::EfficiencyMode == mode  ? channel % NUMINTERFACES : 0;
+        // SC operand (CA3 at F1): sub-channel the command belongs to. Only evaluated by the
+        // device in efficiency mode, a valid level ("V") in normal mode.
+        target.subChannel = logicalChannel % NUMINTERFACES;
 
         // TODO read, write data for interface calculation
         uint8_t* data = trans.get_data_ptr();                  // Can be nullptr if no data
         auto datasize = trans.get_data_length() * 8; // Is always set
 
         DRAMPower::LPDDR6Command command(cycle, dramCommand.toDRAMPowerCommand(), target, data, datasize);
-        doCommand(channel, command);
+        doCommand(logicalChannel, physicalChannel, command);
     }
 
     void getWindowStats(DRAMPower::timestamp_t timestamp, DRAMPower::SimulationStats& stats) {
@@ -225,7 +210,6 @@ private:
     uint64_t banksPerRank{};
     std::array<Core_t, NUMINTERFACES> cores;
     std::array<Interface_t, NUMINTERFACES> interfaces;
-    EfficiencyMode mode;
 };
 
 } // namespace DRAMSys
