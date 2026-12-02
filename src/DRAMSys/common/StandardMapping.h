@@ -38,6 +38,9 @@
 
 #include <DRAMUtils/memspec/MemSpec.h>
 
+#include <cstddef>
+#include <type_traits>
+
 // Forward declares DRAMPower
 #ifdef USE_DRAMPOWER
 namespace DRAMPower
@@ -190,6 +193,8 @@ struct Mapping<DRAMUtils::MemSpec::MemSpecLPDDR6>
     using CheckerType = CheckerLPDDR6;
 #ifdef USE_DRAMPOWER
     using PowerType = DRAMPowerLPDDR6;
+    // One DRAMPower object models both sub-channels (= two DRAMSys channels)
+    static constexpr std::size_t PowerChannelNum = 2;
 #endif
 };
 #endif
@@ -306,6 +311,19 @@ struct has_PowerType<T, std::void_t<typename StandardMapping ::Mapping<T>::Power
 };
 template <typename T>
 inline constexpr bool has_PowerType_v = has_PowerType<T>::value;
+
+// Number of consecutive DRAMSys channels that share one DRAMPower object (default: 1)
+template <typename T, typename = void>
+struct PowerChannelNum : std::integral_constant<std::size_t, 1>
+{
+};
+template <typename T>
+struct PowerChannelNum<T, std::void_t<decltype(StandardMapping ::Mapping<T>::PowerChannelNum)>>
+    : std::integral_constant<std::size_t, StandardMapping ::Mapping<T>::PowerChannelNum>
+{
+};
+template <typename T>
+inline constexpr std::size_t PowerChannelNum_v = PowerChannelNum<T>::value;
 
 } // namespace StandardMapping
 
