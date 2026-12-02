@@ -29,7 +29,8 @@ namespace DRAMSys
 //
 // The object is agnostic of the efficiency mode: the Phy decides on which physical sub-channel
 // a command is transmitted. The core is selected by the logical channel (the sub-channel the
-// command belongs to), the interface by the physical channel.
+// command belongs to), the interface by the physical channel. The Phy switches unused interfaces
+// off via setInterfaceEnabled().
 class DRAMPowerLPDDR6 : public Deserialize, public Serialize {
 // Public type definitions
 public:
@@ -53,6 +54,20 @@ public:
     {}
 
 // Public member functions:
+    // Starts/stops CK (and WCK in WCK-always-on mode) of the interface of the given physical
+    // sub-channel. Calls that do not change the state are ignored.
+    // NOTE: DRAMPower requires a state change to happen strictly after the previous one
+    // (in particular not at timestamp 0 for disabling).
+    void setInterfaceEnabled(std::size_t physicalChannel, DRAMPower::timestamp_t timestamp, bool enabled) {
+        Interface_t& interface = interfaces[physicalChannel % NUMINTERFACES];
+        if (enabled == interface.isEnabled())
+            return;
+        if (enabled)
+            interface.enable(timestamp);
+        else
+            interface.disable(timestamp);
+    }
+
     static constexpr std::size_t getInterfaceCount()  {
         return NUMINTERFACES;
     }
