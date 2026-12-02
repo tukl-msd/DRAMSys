@@ -397,13 +397,14 @@ bool ChildExtension::isChildTrans(const tlm::tlm_generic_payload& trans)
 
 tlm_extension_base* CommandExtension::clone() const
 {
-    return new CommandExtension{command};
+    return new CommandExtension{command, channel};
 }
 
 void CommandExtension::copy_from(const tlm_extension_base& ext)
 {
     const auto& cpyFrom = dynamic_cast<const CommandExtension&>(ext);
     command = cpyFrom.command;
+    channel = cpyFrom.channel;
 }
 
 tlm_extension_base* ParentExtension::clone() const

@@ -191,12 +191,17 @@ public:
 class CommandExtension : public tlm::tlm_extension<CommandExtension>
 {
 public:
-    CommandExtension(Command command) : command(command) {}
+    CommandExtension(Command command, Channel channel) : command(command), channel(channel) {}
 
     [[nodiscard]] tlm::tlm_extension_base* clone() const override;
     void copy_from(const tlm::tlm_extension_base& ext) override;
 
     Command command;
+
+    // Logical channel (= ID of the issuing controller). The Phy may route the command over a
+    // different physical channel (e.g. LPDDR6 efficiency mode), so this field is the only
+    // reliable source for the addressed channel after the Phy.
+    Channel channel;
 };
 
 class ChildExtension : public tlm::tlm_extension<ChildExtension>
