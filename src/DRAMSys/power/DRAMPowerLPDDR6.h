@@ -49,6 +49,7 @@ public:
         , tCK(sc_core::sc_time(memSpec.memtimingspec.tCK, sc_core::SC_SEC))
         , groupsPerRank(memSpec.memarchitecturespec.nbrOfBankGroups)
         , banksPerRank(memSpec.memarchitecturespec.nbrOfBanks)
+        , numSubChannels(static_cast<std::ptrdiff_t>(std::min<uint64_t>(NUMINTERFACES, memSpec.memarchitecturespec.nbrOfChannels)))
         , cores{Core_t(memSpec), Core_t(memSpec)}
         , interfaces{Interface_t(memSpec, config), Interface_t(memSpec, config)}
     {}
@@ -118,12 +119,12 @@ public:
     }
 
     void getWindowStats(DRAMPower::timestamp_t timestamp, DRAMPower::SimulationStats& stats) {
-        std::for_each(cores.begin(), cores.end(), [timestamp, &stats](Core_t& core) {
+        std::for_each(cores.begin(), cores.begin() + numSubChannels, [timestamp, &stats](Core_t& core) {
             DRAMPower::SimulationStats localstats{};
             core.getWindowStats(timestamp, localstats);
             stats += localstats;
         });
-        std::for_each(interfaces.begin(), interfaces.end(), [timestamp, &stats](Interface_t& interface) {
+        std::for_each(interfaces.begin(), interfaces.begin() + numSubChannels, [timestamp, &stats](Interface_t& interface) {
             DRAMPower::SimulationStats localstats{};
             interface.getWindowStats(timestamp, localstats);
             stats += localstats;
@@ -138,10 +139,10 @@ public:
 
     [[nodiscard]] DRAMPower::timestamp_t getLastCommandTime() {
         DRAMPower::timestamp_t max = 0;
-        std::for_each(cores.begin(), cores.end(), [&max](Core_t& core) {
+        std::for_each(cores.begin(), cores.begin() + numSubChannels, [&max](Core_t& core) {
             max = std::max(max, core.getLastCommandTime());
         });
-        std::for_each(interfaces.begin(), interfaces.end(), [&max](Interface_t& interface) {
+        std::for_each(interfaces.begin(), interfaces.begin() + numSubChannels, [&max](Interface_t& interface) {
             max = std::max(max, interface.getLastCommandTime());
         });
         return max;
@@ -223,6 +224,9 @@ private:
     sc_core::sc_time tCK;
     uint64_t groupsPerRank{};
     uint64_t banksPerRank{};
+    // Number of simulated sub-channels (1 if the memspec only models a single sub-channel).
+    // Cores and interfaces of non-simulated sub-channels are excluded from the statistics.
+    std::ptrdiff_t numSubChannels;
     std::array<Core_t, NUMINTERFACES> cores;
     std::array<Interface_t, NUMINTERFACES> interfaces;
 };

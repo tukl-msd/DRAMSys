@@ -358,6 +358,20 @@ void DRAMSys::createDRAMPowers(
                 using T = std::decay_t<decltype(var)>;
                 if constexpr (StandardMapping::has_PowerType_v<T>)
                 {
+                    // Several consecutive channels can share one DRAMPower object (e.g. both
+                    // LPDDR6 sub-channels). Only the first channel of a group creates it.
+                    constexpr std::size_t channelsPerObject = StandardMapping::PowerChannelNum_v<T>;
+                    if (0 != channel % channelsPerObject)
+                        return nullptr;
+
+                    if (0 != memSpec->numberOfChannels % channelsPerObject &&
+                        memSpec->numberOfChannels > channelsPerObject)
+                    {
+                        SC_REPORT_WARNING(
+                            "DRAMSys",
+                            "Number of channels is not a multiple of the channels per DRAMPower "
+                            "object. The last DRAMPower object includes non-existing channels.");
+                    }
 
                     using Impl = typename StandardMapping::Mapping<T>::PowerType;
                     return std::make_unique<DRAMPowerAdapter>(
