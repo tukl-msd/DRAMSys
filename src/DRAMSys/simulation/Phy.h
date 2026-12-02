@@ -56,7 +56,9 @@ public:
     Phy(
         sc_core::sc_module_name const& name,
         bool channelMappingActive = false,
-        std::function<int(int)> idMappingFunc = [](int id) { return id % 2; });
+        // Default: route both sub-channels of a channel over the primary sub-channel
+        // (LPDDR6 efficiency mode: SC0 = primary, SC1 = secondary)
+        std::function<int(int)> idMappingFunc = [](int id) { return id - id % 2; });
 
     void setChannelMappingActive(bool active) { channelMappingActive = active; }
 
