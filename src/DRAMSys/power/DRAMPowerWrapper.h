@@ -52,7 +52,8 @@ public:
 
     template <typename DRAMUtilsMemSpec>
     void doCommandImpl(MemSpecTag<DRAMUtilsMemSpec>,
-                     [[maybe_unused]] std::size_t channel,
+                     [[maybe_unused]] std::size_t logicalChannel,
+                     [[maybe_unused]] std::size_t physicalChannel,
                      const tlm::tlm_generic_payload& trans,
                      Command dramCommand,
                      const sc_core::sc_time& delay) {
@@ -81,7 +82,8 @@ public:
     }
 
     void doCommandImpl(MemSpecTag<DRAMUtils::MemSpec::MemSpecHBM2>,
-                    [[maybe_unused]] std::size_t channel,
+                    [[maybe_unused]] std::size_t logicalChannel,
+                    [[maybe_unused]] std::size_t physicalChannel,
                      const tlm::tlm_generic_payload& trans,
                      Command dramCommand,
                      const sc_core::sc_time& delay) {
@@ -113,11 +115,13 @@ public:
         doCommand(command);
     }
 
-    void doCommand([[maybe_unused]] std::size_t channel,
+    // Only one core and one interface per object: both channel indices are ignored.
+    void doCommand(std::size_t logicalChannel,
+                     std::size_t physicalChannel,
                      const tlm::tlm_generic_payload& trans,
                      Command dramCommand,
                      const sc_core::sc_time& delay) {
-        doCommandImpl(MemSpecTag<DRAMUtilsMemSpec_t>{}, channel, trans, dramCommand, delay);
+        doCommandImpl(MemSpecTag<DRAMUtilsMemSpec_t>{}, logicalChannel, physicalChannel, trans, dramCommand, delay);
     }
 
     void getWindowStats(DRAMPower::timestamp_t timestamp, DRAMPower::SimulationStats& stats) {
