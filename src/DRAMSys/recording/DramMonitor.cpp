@@ -50,9 +50,9 @@ DramMonitor::DramMonitor(sc_core::sc_module_name const& name,
                          MemSpec const* memspec,
                          DatabaseRecorder* recorder) :
     sc_core::sc_module(name),
+    windowSize(windowSize),
     command_bus_id(command_bus_id),
     data_bus_id(data_bus_id),
-    windowSize(windowSize),
     memspec(memspec),
     recorder(recorder)
 {

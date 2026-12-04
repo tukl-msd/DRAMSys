@@ -34,9 +34,10 @@
  */
 
 #include "TlmMonitor.h"
-#include "database/DatabaseRecorder.h"
 
-#include "DRAMSys/common/dramExtensions.h"
+#include <DRAMSys/common/dramExtensions.h>
+#include <DRAMSys/recording/database/DatabaseRecorder.h>
+#include <DRAMSys/recording/database/NBTransportTable.h>
 
 namespace DRAMSys::Recording
 {
@@ -77,8 +78,7 @@ tlm::tlm_sync_enum TlmMonitor<Recorder>::nb_transport_fw(tlm::tlm_generic_payloa
                                                          sc_core::sc_time& delay)
 {
     uint64_t transaction_id = DRAMSys::ArbiterExtension::getTransactionId(trans);
-    Recording::TlmATRecord record{
-        phase, sc_core::sc_time_stamp() + delay, transaction_id, signal_id};
+    TlmATRecord record{phase, sc_core::sc_time_stamp() + delay, transaction_id, signal_id};
     recorder->record(record);
     return iSocket->nb_transport_fw(trans, phase, delay);
 }
@@ -89,8 +89,7 @@ tlm::tlm_sync_enum TlmMonitor<Recorder>::nb_transport_bw(tlm::tlm_generic_payloa
                                                          sc_core::sc_time& delay)
 {
     uint64_t transaction_id = DRAMSys::ArbiterExtension::getTransactionId(trans);
-    Recording::TlmATRecord record{
-        phase, sc_core::sc_time_stamp() + delay, transaction_id, signal_id};
+    TlmATRecord record{phase, sc_core::sc_time_stamp() + delay, transaction_id, signal_id};
     recorder->record(record);
     return tSocket->nb_transport_bw(trans, phase, delay);
 }

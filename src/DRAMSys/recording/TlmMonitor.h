@@ -55,7 +55,9 @@ struct TlmDBGRecord
     unsigned signal_id{};
 };
 
-template <typename Recorder>
+class NullRecorder{};
+
+template <typename Recorder=NullRecorder>
 class TlmMonitor : sc_core::sc_module
 {
 public:

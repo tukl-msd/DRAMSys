@@ -149,8 +149,13 @@ void DRAMPowerAdapter::powerWindow()
         // During operation the energy should never be zero since the device is always consuming
         assert(!(windowEnergy < MINENERGYPERWINDOW));
 
-        recorder->record(Recording::PowerRecord{sc_core::sc_time_stamp().value(),
-                                                windowEnergy / powerWindowSizeSeconds});
+        if (recorder != nullptr)
+        {
+            recorder->record(Recording::PowerRecord{
+                sc_core::sc_time_stamp().value(),
+                windowEnergy / powerWindowSizeSeconds,
+            });
+        }
 
         // Here considering that DRAMPower provides the energy in J and the power in W
         PRINTDEBUGMESSAGE(this->name(),

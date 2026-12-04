@@ -47,7 +47,7 @@
 #include "SignalTable.h"
 #include "TransactionTable.h"
 
-#include "DRAMSys/recording/TlmMonitor.h"
+#include <DRAMSys/recording/TlmMonitor.h>
 
 #include <chrono>
 #include <condition_variable>

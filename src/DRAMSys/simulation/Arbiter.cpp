@@ -55,7 +55,7 @@ Arbiter::Arbiter(const sc_module_name& name,
                  const McConfig& mcConfig,
                  const MemSpec& memSpec,
                  const AddressDecoder& addressDecoder,
-                 Recording::DatabaseRecorder& databaseRecorder) :
+                 Recording::DatabaseRecorder* databaseRecorder) :
     sc_module(name),
     addressDecoder(addressDecoder),
     databaseRecorder(databaseRecorder),
@@ -77,7 +77,7 @@ ArbiterSimple::ArbiterSimple(const sc_module_name& name,
                              const McConfig& mcConfig,
                              const MemSpec& memSpec,
                              const AddressDecoder& addressDecoder,
-                             Recording::DatabaseRecorder& databaseRecorder) :
+                             Recording::DatabaseRecorder* databaseRecorder) :
     Arbiter(name, simConfig, mcConfig, memSpec, addressDecoder, databaseRecorder)
 {
 }
@@ -87,7 +87,7 @@ ArbiterFifo::ArbiterFifo(const sc_module_name& name,
                          const McConfig& mcConfig,
                          const MemSpec& memSpec,
                          const AddressDecoder& addressDecoder,
-                         Recording::DatabaseRecorder& databaseRecorder) :
+                         Recording::DatabaseRecorder* databaseRecorder) :
     Arbiter(name, simConfig, mcConfig, memSpec, addressDecoder, databaseRecorder),
     maxActiveTransactionsPerThread(mcConfig.maxActiveTransactions)
 {
@@ -98,7 +98,7 @@ ArbiterReorder::ArbiterReorder(const sc_module_name& name,
                                const McConfig& mcConfig,
                                const MemSpec& memSpec,
                                const AddressDecoder& addressDecoder,
-                               Recording::DatabaseRecorder& databaseRecorder) :
+                               Recording::DatabaseRecorder* databaseRecorder) :
     Arbiter(name, simConfig, mcConfig, memSpec, addressDecoder, databaseRecorder),
     maxActiveTransactions(mcConfig.maxActiveTransactions)
 {
@@ -187,13 +187,16 @@ Arbiter::nb_transport_fw(int id, tlm_generic_payload& trans, tlm_phase& phase, s
         bytesPerThread[id] += trans.get_data_length();
 
         // Record
-        databaseRecorder.record(Recording::TransactionRecord{
-            transactionId,
-            trans.get_address(),
-            trans.get_data_length(),
-            trans.get_command(),
-            static_cast<unsigned>(id),
-        });
+        if (databaseRecorder != nullptr)
+        {
+            databaseRecorder->record(Recording::TransactionRecord{
+                transactionId,
+                trans.get_address(),
+                trans.get_data_length(),
+                trans.get_command(),
+                static_cast<unsigned>(id),
+            });
+        }
     }
 
     PRINTDEBUGMESSAGE(name(),
@@ -225,13 +228,16 @@ void Arbiter::b_transport([[maybe_unused]] int id,
     trans.set_extension<ArbiterExtension>(&arbiterExt);
 
     // Record
-    databaseRecorder.record(Recording::TransactionRecord{
-        transactionId,
-        trans.get_address(),
-        trans.get_data_length(),
-        trans.get_command(),
-        static_cast<unsigned>(id),
-    });
+    if (databaseRecorder != nullptr)
+    {
+        databaseRecorder->record(Recording::TransactionRecord{
+            transactionId,
+            trans.get_address(),
+            trans.get_data_length(),
+            trans.get_command(),
+            static_cast<unsigned>(id),
+        });
+    }
 
     iSocket[static_cast<int>(decodedAddress.channel)]->b_transport(trans, delay);
     trans.clear_extension<ArbiterExtension>();

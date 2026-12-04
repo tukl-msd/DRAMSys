@@ -85,12 +85,12 @@ protected:
             const McConfig& mcConfig,
             const MemSpec& memSpec,
             const AddressDecoder& addressDecoder,
-            Recording::DatabaseRecorder& databaseRecorder);
+            Recording::DatabaseRecorder* databaseRecorder);
 
     void end_of_elaboration() override;
 
     const AddressDecoder& addressDecoder;
-    Recording::DatabaseRecorder& databaseRecorder;
+    Recording::DatabaseRecorder* databaseRecorder;
 
     tlm_utils::peq_with_cb_and_phase<Arbiter> payloadEventQueue;
     virtual void peqCallback(tlm::tlm_generic_payload& payload, const tlm::tlm_phase& phase) = 0;
@@ -158,7 +158,7 @@ public:
                   const McConfig& mcConfig,
                   const MemSpec& memSpec,
                   const AddressDecoder& addressDecoder,
-                  Recording::DatabaseRecorder& databaseRecorder);
+                  Recording::DatabaseRecorder* databaseRecorder);
 
 private:
     void end_of_elaboration() override;
@@ -175,7 +175,7 @@ public:
                 const McConfig& mcConfig,
                 const MemSpec& memSpec,
                 const AddressDecoder& addressDecoder,
-                Recording::DatabaseRecorder& databaseRecorder);
+                Recording::DatabaseRecorder* databaseRecorder);
 
 private:
     void end_of_elaboration() override;
@@ -199,7 +199,7 @@ public:
                    const McConfig& mcConfig,
                    const MemSpec& memSpec,
                    const AddressDecoder& addressDecoder,
-                   Recording::DatabaseRecorder& databaseRecorder);
+                   Recording::DatabaseRecorder* databaseRecorder);
 
 private:
     void end_of_elaboration() override;

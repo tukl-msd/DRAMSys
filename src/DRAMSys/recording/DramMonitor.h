@@ -73,7 +73,7 @@ private:
     void recordBandwidth();
 
     sc_core::sc_time windowSize;
-    uint64_t bytesServedInWindow;
+    uint64_t bytesServedInWindow = 0;
 
     unsigned command_bus_id;
     unsigned data_bus_id;

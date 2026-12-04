@@ -57,6 +57,7 @@
 #include "DRAMSys/controller/checker/CheckerSTTMRAM.h" // IWYU pragma: keep
 #include "DRAMSys/controller/checker/CheckerWideIO.h"  // IWYU pragma: keep
 #include "DRAMSys/controller/checker/CheckerWideIO2.h" // IWYU pragma: keep
+#include "DRAMSys/recording/database/DatabaseRecorder.h"
 #include "DRAMSys/simulation/AddressDecoder.h"
 #include "DRAMSys/simulation/AddressMapping.h"
 #include "DRAMSys/simulation/Arbiter.h"
@@ -123,18 +124,21 @@ DRAMSys::DRAMSys(const sc_core::sc_module_name& name, const Config::Configuratio
             config.memspec,
             config.addressmapping)
 {
-    nlohmann::json mcconfigJson;
-    mcconfigJson["mcconfig"] = config.mcconfig;
-    databaseRecorder.record(Recording::GeneralInfoRecord{"MCconfig", mcconfigJson.dump()});
-
-    nlohmann::json memspecJson;
-    memspecJson["memspec"] = config.memspec;
-    databaseRecorder.record(Recording::GeneralInfoRecord{"Memspec", memspecJson.dump()});
-
-    if (config.simconfig.WindowSize.has_value())
+    if (simConfig->databaseRecording)
     {
-        databaseRecorder.record(
-            Recording::GeneralInfoRecord{"WindowSize", config.simconfig.WindowSize.value()});
+        nlohmann::json mcconfigJson;
+        mcconfigJson["mcconfig"] = config.mcconfig;
+        databaseRecorder->record(Recording::GeneralInfoRecord{"MCconfig", mcconfigJson.dump()});
+
+        nlohmann::json memspecJson;
+        memspecJson["memspec"] = config.memspec;
+        databaseRecorder->record(Recording::GeneralInfoRecord{"Memspec", memspecJson.dump()});
+
+        if (config.simconfig.WindowSize.has_value())
+        {
+            databaseRecorder->record(
+                Recording::GeneralInfoRecord{"WindowSize", config.simconfig.WindowSize.value()});
+        }
     }
 }
 
@@ -149,13 +153,16 @@ DRAMSys::DRAMSys(const sc_core::sc_module_name& name,
     simConfig(std::make_unique<SimConfig>(simconfig)),
     mcConfig(std::make_unique<McConfig>(mcconfig)),
     addressDecoder(std::make_unique<AddressDecoder>(addressmapping)),
+    database(simconfig.databaseRecording ? std::make_unique<Recording::Database>(simid + ".tdb")
+                                         : nullptr),
+    databaseRecorder(simconfig.databaseRecording
+                         ? std::make_unique<Recording::DatabaseRecorder>(*database)
+                         : nullptr),
     arbiter(createArbiter()),
     dram(std::make_unique<Dram>(
         "Dram", &backingStore, memSpec.get(), simconfig.powerAnalysis, &DRAMPowerMappings)),
     checker(createChecker(*memSpec)),
     phy(std::make_unique<Phy>("Phy", simconfig.efficiencyMode)),
-    database(simid + ".tdb"),
-    databaseRecorder(database),
     stats(*this)
 {
     printLogo();
@@ -169,8 +176,6 @@ DRAMSys::DRAMSys(const sc_core::sc_module_name& name,
     {
         SC_REPORT_FATAL("DRAMSys", "AddressDecoder configuration not plausible!");
     }
-
-    tlm::tlm_phase my_phase(tlm::tlm_phase_enum(0));
 
     // Setup the debug manager:
     setupDebugManager(simConfig->simulationName);
@@ -208,75 +213,86 @@ DRAMSys::DRAMSys(const sc_core::sc_module_name& name,
     for (unsigned i = 0; i < memSpec->numberOfChannels; i++)
     {
         // Arbiter <--> Controller
-        auto controller_bus_record = Recording::SignalRecord{
-            fmt::format("{}.channel{}", this->name(), i), Recording::SignalType::TLMBus, i};
-        unsigned tlm_bus_id = databaseRecorder.record(controller_bus_record);
-        auto monitor = std::make_unique<Recording::TlmMonitor<Recording::DatabaseRecorder>>(
-            ("monitor" + std::to_string(i)).c_str(), tlm_bus_id, &databaseRecorder);
+        if (simconfig.databaseRecording)
+        {
+            auto controller_bus_record = Recording::SignalRecord{
+                fmt::format("{}.channel{}", this->name(), i), Recording::SignalType::TLMBus, i};
+            unsigned tlm_bus_id = databaseRecorder->record(controller_bus_record);
+            auto monitor = std::make_unique<Recording::TlmMonitor<Recording::DatabaseRecorder>>(
+                ("monitor" + std::to_string(i)).c_str(), tlm_bus_id, databaseRecorder.get());
 
-        arbiter->iSocket.bind(monitor->targetSocket());
-        monitor->initiatorSocket().bind(controllers[i]->tSocket);
-        monitors.emplace_back(std::move(monitor));
+            arbiter->iSocket.bind(monitor->targetSocket());
+            monitor->initiatorSocket().bind(controllers[i]->tSocket);
+            monitors.emplace_back(std::move(monitor));
 
-        auto command_bus_record = Recording::SignalRecord{
-            fmt::format("{}.controller{}.cmd", this->name(), i),
-            Recording::SignalType::CommandBus,
-            i,
-        };
-        unsigned command_bus_id = databaseRecorder.record(command_bus_record);
+            auto command_bus_record = Recording::SignalRecord{
+                fmt::format("{}.controller{}.cmd", this->name(), i),
+                Recording::SignalType::CommandBus,
+                i,
+            };
+            unsigned command_bus_id = databaseRecorder->record(command_bus_record);
 
-        auto data_bus_record = Recording::SignalRecord{
-            fmt::format("{}.controller{}.data", this->name(), i),
-            Recording::SignalType::DataBus,
-            i,
-        };
-        unsigned data_bus_id = databaseRecorder.record(data_bus_record);
+            auto data_bus_record = Recording::SignalRecord{
+                fmt::format("{}.controller{}.data", this->name(), i),
+                Recording::SignalType::DataBus,
+                i,
+            };
+            unsigned data_bus_id = databaseRecorder->record(data_bus_record);
 
-        // Controller <--> Dram
-        auto dram_monitor =
-            std::make_unique<Recording::DramMonitor>(("dramMonitor" + std::to_string(i)).c_str(),
-                                                     command_bus_id,
-                                                     data_bus_id,
-                                                     simconfig.windowSize * memSpec->tCK,
-                                                     memSpec.get(),
-                                                     &databaseRecorder);
-        controllers[i]->iSocket.bind(phy->tSocket);
-        phy->iSocket.bind(dram_monitor->targetSocket());
-        dram_monitor->initiatorSocket().bind(dram->tSocket);
-        dramMonitors.emplace_back(std::move(dram_monitor));
+            // Controller <--> Dram
+            auto dram_monitor = std::make_unique<Recording::DramMonitor>(
+                ("dramMonitor" + std::to_string(i)).c_str(),
+                command_bus_id,
+                data_bus_id,
+                simconfig.windowSize * memSpec->tCK,
+                memSpec.get(),
+                databaseRecorder.get());
+            controllers[i]->iSocket.bind(phy->tSocket);
+            phy->iSocket.bind(dram_monitor->targetSocket());
+            dram_monitor->initiatorSocket().bind(dram->tSocket);
+            dramMonitors.emplace_back(std::move(dram_monitor));
+
+            // GeneralInfo Table
+            databaseRecorder->record(Recording::GeneralInfoRecord{"UnitOfTime", "PS"});
+            databaseRecorder->record(Recording::GeneralInfoRecord{
+                "Clk", static_cast<std::uint64_t>(memSpec->tCK.to_seconds() * 1e12 + 0.5)});
+            databaseRecorder->record(
+                Recording::GeneralInfoRecord{"NumberOfRanks", memSpec->ranksPerChannel});
+            databaseRecorder->record(Recording::GeneralInfoRecord{
+                "NumberOfBankgroups", memSpec->groupsPerRank * memSpec->ranksPerChannel});
+            databaseRecorder->record(Recording::GeneralInfoRecord{
+                "NumberOfBanks", memSpec->banksPerRank * memSpec->ranksPerChannel});
+            databaseRecorder->record(
+                Recording::GeneralInfoRecord{"Per2BankOffset", memSpec->getPer2BankOffset()});
+            databaseRecorder->record(
+                Recording::GeneralInfoRecord{"RowColumnCommandBus", memSpec->hasRasAndCasBus()});
+            databaseRecorder->record(
+                Recording::GeneralInfoRecord{"PseudoChannelMode", memSpec->pseudoChannelMode()});
+
+            // Command Table
+            for (std::size_t i = 0; i < Command::END_ENUM; ++i)
+            {
+                Command command(static_cast<Command::Type>(i));
+                auto commandName = command.toString();
+                auto commandLength = memSpec->getCommandLength(command);
+                Recording::CommandRecord commandRecord{command, commandName, commandLength.value()};
+                databaseRecorder->record(commandRecord);
+            }
+
+            // Phases Table
+            databaseRecorder->record(Recording::PhaseRecord{tlm::BEGIN_REQ, "BEGIN_REQ"});
+            databaseRecorder->record(Recording::PhaseRecord{tlm::END_REQ, "END_REQ"});
+            databaseRecorder->record(Recording::PhaseRecord{tlm::BEGIN_RESP, "BEGIN_RESP"});
+            databaseRecorder->record(Recording::PhaseRecord{tlm::END_RESP, "END_RESP"});
+        }
+        else
+        {
+            // Controller <--> Dram
+            arbiter->iSocket.bind(controllers[i]->tSocket);
+            controllers[i]->iSocket.bind(phy->tSocket);
+            phy->iSocket.bind(dram->tSocket);
+        }
     }
-
-    // GeneralInfo Table
-    databaseRecorder.record(Recording::GeneralInfoRecord{"UnitOfTime", "PS"});
-    databaseRecorder.record(Recording::GeneralInfoRecord{
-        "Clk", static_cast<std::uint64_t>(memSpec->tCK.to_seconds() * 1e12 + 0.5)});
-    databaseRecorder.record(
-        Recording::GeneralInfoRecord{"NumberOfRanks", memSpec->ranksPerChannel});
-    databaseRecorder.record(
-        Recording::GeneralInfoRecord{"NumberOfBankgroups", memSpec->groupsPerRank * memSpec->ranksPerChannel});
-    databaseRecorder.record(Recording::GeneralInfoRecord{"NumberOfBanks", memSpec->banksPerRank * memSpec->ranksPerChannel});
-    databaseRecorder.record(
-        Recording::GeneralInfoRecord{"Per2BankOffset", memSpec->getPer2BankOffset()});
-    databaseRecorder.record(
-        Recording::GeneralInfoRecord{"RowColumnCommandBus", memSpec->hasRasAndCasBus()});
-    databaseRecorder.record(
-        Recording::GeneralInfoRecord{"PseudoChannelMode", memSpec->pseudoChannelMode()});
-
-    // Command Table
-    for (std::size_t i = 0; i < Command::END_ENUM; ++i)
-    {
-        Command command(static_cast<Command::Type>(i));
-        auto commandName = command.toString();
-        auto commandLength = memSpec->getCommandLength(command);
-        Recording::CommandRecord commandRecord{command, commandName, commandLength.value()};
-        databaseRecorder.record(commandRecord);
-    }
-
-    // Phases Table
-    databaseRecorder.record(Recording::PhaseRecord{tlm::BEGIN_REQ, "BEGIN_REQ"});
-    databaseRecorder.record(Recording::PhaseRecord{tlm::END_REQ, "END_REQ"});
-    databaseRecorder.record(Recording::PhaseRecord{tlm::BEGIN_RESP, "BEGIN_RESP"});
-    databaseRecorder.record(Recording::PhaseRecord{tlm::END_RESP, "END_RESP"});
 }
 
 DRAMSys::~DRAMSys() = default;
@@ -365,7 +381,7 @@ void DRAMSys::createDRAMPowers(
                         Impl(var, drampowerSimConfig),
                         *simConfig,
                         *memSpec,
-                        &databaseRecorder);
+                        databaseRecorder.get());
                 }
                 SC_REPORT_FATAL("DRAMSys", "Standard does not support the power analysis");
                 return nullptr;
@@ -394,15 +410,15 @@ std::unique_ptr<Arbiter> DRAMSys::createArbiter()
 {
     if (mcConfig->arbiter == McConfig::Arbiter::Simple)
         return std::make_unique<ArbiterSimple>(
-            "arbiter", *simConfig, *mcConfig, *memSpec, *addressDecoder, databaseRecorder);
+            "arbiter", *simConfig, *mcConfig, *memSpec, *addressDecoder, databaseRecorder.get());
 
     if (mcConfig->arbiter == McConfig::Arbiter::Fifo)
         return std::make_unique<ArbiterFifo>(
-            "arbiter", *simConfig, *mcConfig, *memSpec, *addressDecoder, databaseRecorder);
+            "arbiter", *simConfig, *mcConfig, *memSpec, *addressDecoder, databaseRecorder.get());
 
     if (mcConfig->arbiter == McConfig::Arbiter::Reorder)
         return std::make_unique<ArbiterReorder>(
-            "arbiter", *simConfig, *mcConfig, *memSpec, *addressDecoder, databaseRecorder);
+            "arbiter", *simConfig, *mcConfig, *memSpec, *addressDecoder, databaseRecorder.get());
 
     SC_REPORT_FATAL("DRAMSys", "Invalid Arbiter");
     return {};

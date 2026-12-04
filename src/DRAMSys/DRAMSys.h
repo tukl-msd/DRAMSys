@@ -43,10 +43,9 @@
 #define DRAMSYS_H
 
 #include "DRAMSys/configuration/json/DRAMSysConfiguration.h"
-#include "DRAMSys/recording/TlmMonitor.h"
 #include "DRAMSys/recording/DramMonitor.h"
+#include "DRAMSys/recording/TlmMonitor.h"
 #include "DRAMSys/recording/database/Database.h"
-#include "DRAMSys/recording/database/DatabaseRecorder.h"
 #include "DRAMSys/simulation/Dram.h"
 #include "DRAMSys/statistics/Group.h"
 #include "DRAMSys/statistics/StatsProvider.h"
@@ -60,6 +59,11 @@
 
 namespace DRAMSys
 {
+
+namespace Recording
+{
+class DatabaseRecorder;
+}
 
 class AddressDecoder;
 class AddressMapping;
@@ -142,8 +146,7 @@ private:
                                                   const MemSpec& memSpec,
                                                   const AddressDecoder& addressDecoder);
     void createDRAMPowers(const DRAMUtils::MemSpec::MemSpecVariant& memSpecVar);
-    static std::unique_ptr<CheckerIF>
-    createChecker(MemSpec const& memSpec);
+    static std::unique_ptr<CheckerIF> createChecker(MemSpec const& memSpec);
 
     std::unique_ptr<Arbiter> createArbiter();
 
@@ -154,6 +157,9 @@ private:
     std::unique_ptr<McConfig> mcConfig;
 
     std::unique_ptr<AddressDecoder> addressDecoder;
+
+    std::unique_ptr<Recording::Database> database;
+    std::unique_ptr<Recording::DatabaseRecorder> databaseRecorder;
 
     // All transactions pass through the same arbiter
     std::unique_ptr<Arbiter> arbiter;
@@ -171,8 +177,6 @@ private:
 
     std::vector<std::unique_ptr<Recording::TlmMonitor<Recording::DatabaseRecorder>>> monitors;
     std::vector<std::unique_ptr<Recording::DramMonitor>> dramMonitors;
-    Recording::Database database;
-    Recording::DatabaseRecorder databaseRecorder;
 
     class DRAMSysStats : public Stats::Group
     {
