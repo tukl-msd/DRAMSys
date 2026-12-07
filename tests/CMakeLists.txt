@@ -3,6 +3,7 @@ find_package(nlohmann_json REQUIRED)
 
 add_executable(tests_dramsys
     AddressDecoderTests.cpp
+    BufferCounterTests.cpp
     b_transport/b_transport.cpp
     cache/tests_cache.cpp
     cache/TargetMemory.cpp
