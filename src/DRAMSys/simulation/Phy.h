@@ -31,6 +31,7 @@
  *
  * Authors:
  *    Thomas Zimmermann
+ *    Nico Schubert
  */
 
 #ifndef PHY_H
@@ -38,6 +39,9 @@
 
 #include <DRAMSys/configuration/memspec/MemSpec.h>
 #include <DRAMSys/controller/Command.h>
+#include <DRAMSys/simulation/SimConfig.h>
+
+#include <functional>
 
 #include <systemc>
 #include <tlm>
@@ -47,25 +51,52 @@
 namespace DRAMSys
 {
 
+namespace ChannelMapping
+{
+    using IdMappingFunc = std::function<int(int)>;
+
+    // Maps a logical channel ID to a physical channel ID.
+    // In LPDDR6 efficiency mode, the primary sub-channel (SC0) is used for both sub-channels.
+    inline IdMappingFunc LPDDR6EfficiencyModeMapping = [](int id) { return id - id % 2; };
+}
+
+// Routes the commands of each logical channel (controller) to a physical channel (DRAM).
+//
+// With the channel mapping active (efficiency mode), the commands are routed according to
+// idMappingFunc. The Phy only forwards the commands. Which physical channels are unused can be
+// queried with isPhysicalChannelUsed() (e.g. to switch off their DRAMPower interfaces).
 class Phy : sc_core::sc_module
 {
 public:
     tlm_utils::multi_passthrough_target_socket<Phy> tSocket{"tSocket"};
     tlm_utils::multi_passthrough_initiator_socket<Phy> iSocket{"iSocket"};
 
-    Phy(
-        sc_core::sc_module_name const& name,
-        bool channelMappingActive = false,
-        std::function<int(int)> idMappingFunc = [](int id) { return id % 2; });
+    // The channel mapping is initialized with the efficiency mode of the SimConfig. The caller
+    // has to ensure that the standard supports it (MemSpec::hasEfficiencyMode()).
+    Phy(sc_core::sc_module_name const& name,
+        bool channelMappingActive,
+        MemSpec const& memSpec,
+        ChannelMapping::IdMappingFunc idMappingFunc = ChannelMapping::LPDDR6EfficiencyModeMapping);
 
+    // Only changes the routing. Use DRAMSys::setChannelMapping() to keep the DRAMPower
+    // interfaces consistent.
     void setChannelMappingActive(bool active) { channelMappingActive = active; }
+    [[nodiscard]] bool isChannelMappingActive() const { return channelMappingActive; }
+
+    // Physical channel the commands of the given logical channel are transmitted on.
+    [[nodiscard]] int getPhysicalChannel(int logicalChannel) const;
+    // A physical channel is in use if at least one logical channel is routed to it.
+    [[nodiscard]] bool isPhysicalChannelUsed(int physicalChannel) const;
 
 private:
     void b_transport(int id, tlm::tlm_generic_payload& trans, sc_core::sc_time& delay);
     unsigned int transport_dbg(int id, tlm::tlm_generic_payload& trans);
 
+    void sanityCheckChannelMapping();
+
     bool channelMappingActive;
-    std::function<int(int)> idMappingFunc;
+    int numberOfChannels;
+    ChannelMapping::IdMappingFunc idMappingFunc;
 };
 
 } // namespace DRAMSys

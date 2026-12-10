@@ -38,6 +38,7 @@
  *    Derek Christ
  *    Marco Mörz
  *    Thomas Zimmermann
+ *    Nico Schubert
  */
 
 #include "DRAMSys.h"
@@ -162,7 +163,7 @@ DRAMSys::DRAMSys(const sc_core::sc_module_name& name,
     dram(std::make_unique<Dram>(
         "Dram", &backingStore, memSpec.get(), simconfig.powerAnalysis, &DRAMPowerMappings)),
     checker(createChecker(*memSpec)),
-    phy(std::make_unique<Phy>("Phy", simconfig.efficiencyMode)),
+    phy(std::make_unique<Phy>("Phy", simconfig.efficiencyMode, *memSpec)),
     stats(*this)
 {
     printLogo();

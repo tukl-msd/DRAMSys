@@ -31,6 +31,7 @@
  *
  * Authors:
  *    Thomas Zimmermann
+ *    Nico Schubert
  */
 
 #include "Phy.h"
@@ -38,42 +39,68 @@
 #include <DRAMSys/common/MemoryManager.h>
 #include <DRAMSys/common/dramExtensions.h>
 
+#include <string>
+#include <utility>
+
 namespace DRAMSys
 {
 
+void Phy::sanityCheckChannelMapping() {
+    // logical channels must not be mapped to non-existing physical channels
+    for (int logicalChannel = 0; logicalChannel < numberOfChannels; ++logicalChannel)
+    {
+        int physicalChannel = idMappingFunc(logicalChannel);
+        if (physicalChannel < 0 || physicalChannel >= numberOfChannels)
+        {
+            SC_REPORT_FATAL(name(),
+                            ("Channel " + std::to_string(logicalChannel) +
+                                " is mapped to the non-existing channel " +
+                                std::to_string(physicalChannel))
+                                .c_str());
+        }
+    }
+}
+
 Phy::Phy(sc_core::sc_module_name const& name,
          bool channelMappingActive,
-         std::function<int(int)> idMappingFunc) :
+         MemSpec const& memSpec,
+         ChannelMapping::IdMappingFunc idMappingFunc) :
     sc_core::sc_module(name),
     channelMappingActive(channelMappingActive),
+    numberOfChannels(static_cast<int>(memSpec.numberOfChannels)),
     idMappingFunc(std::move(idMappingFunc))
 {
     tSocket.register_b_transport(this, &Phy::b_transport);
     tSocket.register_transport_dbg(this, &Phy::transport_dbg);
+
+    sanityCheckChannelMapping();
 };
+
+int Phy::getPhysicalChannel(int logicalChannel) const
+{
+    return channelMappingActive ? idMappingFunc(logicalChannel) : logicalChannel;
+}
+
+bool Phy::isPhysicalChannelUsed(int physicalChannel) const
+{
+    for (int logicalChannel = 0; logicalChannel < numberOfChannels; ++logicalChannel)
+    {
+        if (getPhysicalChannel(logicalChannel) == physicalChannel)
+            return true;
+    }
+    return false;
+}
 
 void Phy::b_transport(int id, tlm::tlm_generic_payload& trans, sc_core::sc_time& delay)
 {
-    if (channelMappingActive)
-    {
-        iSocket[idMappingFunc(id)]->b_transport(trans, delay);
-    }
-    else
-    {
-        iSocket[id]->b_transport(trans, delay);
-    }
+    iSocket[getPhysicalChannel(id)]->b_transport(trans, delay);
 
     trans.set_response_status(tlm::TLM_OK_RESPONSE);
 }
 
 unsigned int Phy::transport_dbg(int id, tlm::tlm_generic_payload& trans)
 {
-    if (channelMappingActive)
-    {
-        return iSocket[idMappingFunc(id)]->transport_dbg(trans);
-    }
-
-    return iSocket[id]->transport_dbg(trans);
+    return iSocket[getPhysicalChannel(id)]->transport_dbg(trans);
 }
 
 } // namespace DRAMSys
