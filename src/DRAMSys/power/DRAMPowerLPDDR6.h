@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <systemc>
@@ -46,6 +47,7 @@ public:
 // Public constructors / assignment operators
     DRAMPowerLPDDR6(const DRAMUtilsMemSpec_t& memSpec, const DRAMPower::config::SimConfig& config)
         : memSpec(memSpec)
+        , config(config)
         , tCK(sc_core::sc_time(memSpec.memtimingspec.tCK, sc_core::SC_SEC))
         , groupsPerRank(memSpec.memarchitecturespec.nbrOfBankGroups)
         , banksPerRank(memSpec.memarchitecturespec.nbrOfBanks)
@@ -57,12 +59,22 @@ public:
 // Public member functions:
     // Starts/stops CK (and WCK in WCK-always-on mode) of the interface of the given physical
     // sub-channel. Calls that do not change the state are ignored.
-    // NOTE: DRAMPower requires a state change to happen strictly after the previous one
-    // (in particular not at timestamp 0 for disabling).
+    // A call at timestamp 0 sets the initial state and must happen before the first command.
+    // NOTE: DRAMPower requires a state change to happen strictly after the previous one.
     void setInterfaceEnabled(std::size_t physicalChannel, DRAMPower::timestamp_t timestamp, bool enabled) {
         Interface_t& interface = interfaces[physicalChannel % NUMINTERFACES];
         if (enabled == interface.isEnabled())
             return;
+        
+        if (0 == timestamp) {
+            // The clocks are started at 0 and cannot be stopped at the same timestamp, so the
+            // interface is recreated in the requested state instead.
+            // not really elegant but works
+            assert(0 == interface.getLastCommandTime() && "Initial state set after the first command");
+            interface = Interface_t(memSpec, config, enabled);
+            return;
+        }
+        
         if (enabled)
             interface.enable(timestamp);
         else
@@ -221,6 +233,7 @@ public:
 // Private member variables
 private:
     MemSpec_t memSpec;
+    DRAMPower::config::SimConfig config;
     sc_core::sc_time tCK;
     uint64_t groupsPerRank{};
     uint64_t banksPerRank{};
