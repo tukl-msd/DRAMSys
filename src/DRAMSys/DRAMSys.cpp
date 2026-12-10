@@ -178,6 +178,12 @@ DRAMSys::DRAMSys(const sc_core::sc_module_name& name,
         SC_REPORT_FATAL("DRAMSys", "AddressDecoder configuration not plausible!");
     }
 
+    if (simConfig->efficiencyMode && !memSpec->hasEfficiencyMode())
+    {
+        SC_REPORT_FATAL("DRAMSys",
+                        ("Efficiency mode is not supported by " + memSpec->memoryType).c_str());
+    }
+
     // Setup the debug manager:
     setupDebugManager(simConfig->simulationName);
 
