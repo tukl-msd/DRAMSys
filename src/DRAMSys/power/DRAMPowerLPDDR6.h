@@ -30,8 +30,8 @@ namespace DRAMSys
 //
 // The object is agnostic of the efficiency mode: the Phy decides on which physical sub-channel
 // a command is transmitted. The core is selected by the logical channel (the sub-channel the
-// command belongs to), the interface by the physical channel. The Phy switches unused interfaces
-// off via setInterfaceEnabled().
+// command belongs to), the interface by the physical channel. DRAMSys switches the interfaces of
+// unused physical channels off via setInterfaceEnabled().
 class DRAMPowerLPDDR6 : public Deserialize, public Serialize {
 // Public type definitions
 public:
