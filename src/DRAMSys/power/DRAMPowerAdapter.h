@@ -115,9 +115,9 @@ public:
                            const sc_core::sc_time& delay);
 
     // Starts/stops the clocks of the interface of the given physical channel at
-    // sc_time_stamp() + delay. Intended to be called by the Phy when it changes the routing
-    // (e.g. LPDDR6 efficiency mode). Disabling is only supported by standards with
-    // multiple interfaces per DRAMPower object.
+    // sc_time_stamp() + delay. Used by DRAMSys to switch off the interfaces of physical
+    // channels that the Phy does not route any channel to (e.g. LPDDR6 efficiency mode).
+    // Disabling is only supported by standards with multiple interfaces per DRAMPower object.
     void setInterfaceEnabled(std::size_t physicalChannel,
                              bool enabled,
                              const sc_core::sc_time& delay = sc_core::SC_ZERO_TIME);

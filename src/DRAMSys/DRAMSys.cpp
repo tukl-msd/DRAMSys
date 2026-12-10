@@ -212,6 +212,7 @@ DRAMSys::DRAMSys(const sc_core::sc_module_name& name,
     if (simConfig->powerAnalysis)
     {
         createDRAMPowers(memspec);
+        updateDRAMPowerInterfaces(sc_core::SC_ZERO_TIME);
     }
 #endif
 
@@ -423,6 +424,41 @@ void DRAMSys::createDRAMPowers(
         assert((!(0 == i) || nullptr != lastDRAMPower) &&
                "The first channel must produce a DRAMPowerAdapter object");
         DRAMPowerMappings.emplace_back(lastDRAMPower);
+    }
+#endif
+}
+
+void DRAMSys::setChannelMapping(bool enable, const sc_core::sc_time& delay)
+{
+    if (enable && !memSpec->hasEfficiencyMode())
+    {
+        SC_REPORT_FATAL("DRAMSys",
+                        ("Efficiency mode is not supported by " + memSpec->memoryType).c_str());
+    }
+
+    if (enable == phy->isChannelMappingActive())
+        return;
+
+    phy->setChannelMappingActive(enable);
+
+#ifdef USE_DRAMPOWER
+    if (simConfig->powerAnalysis)
+        updateDRAMPowerInterfaces(delay);
+#endif
+}
+
+void DRAMSys::updateDRAMPowerInterfaces([[maybe_unused]] const sc_core::sc_time& delay)
+{
+#ifdef USE_DRAMPOWER
+    // Switches the interface of every physical channel on or off depending on whether the Phy
+    // routes any channel to it (e.g. the secondary sub-channels in LPDDR6 efficiency mode are
+    // unused). Calls that do not change the state of an interface are ignored by the adapter.
+    // Called during elaboration (timestamp 0, before the first command) and by
+    // setChannelMapping() during the simulation.
+    for (std::size_t channel = 0; channel < memSpec->numberOfChannels; ++channel)
+    {
+        DRAMPowerMappings[channel]->setInterfaceEnabled(
+            channel, phy->isPhysicalChannelUsed(static_cast<int>(channel)), delay);
     }
 #endif
 }
