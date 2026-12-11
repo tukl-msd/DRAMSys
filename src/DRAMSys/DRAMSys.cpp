@@ -38,6 +38,7 @@
  *    Derek Christ
  *    Marco Mörz
  *    Thomas Zimmermann
+ *    Nico Schubert
  */
 
 #include "DRAMSys.h"
@@ -162,7 +163,7 @@ DRAMSys::DRAMSys(const sc_core::sc_module_name& name,
     dram(std::make_unique<Dram>(
         "Dram", &backingStore, memSpec.get(), simconfig.powerAnalysis, &DRAMPowerMappings)),
     checker(createChecker(*memSpec)),
-    phy(std::make_unique<Phy>("Phy", simconfig.efficiencyMode)),
+    phy(std::make_unique<Phy>("Phy", simconfig.efficiencyMode, *memSpec)),
     stats(*this)
 {
     printLogo();
@@ -175,6 +176,12 @@ DRAMSys::DRAMSys(const sc_core::sc_module_name& name,
     if (!addressDecoder->plausibilityCheck(*memSpec))
     {
         SC_REPORT_FATAL("DRAMSys", "AddressDecoder configuration not plausible!");
+    }
+
+    if (simConfig->efficiencyMode && !memSpec->hasEfficiencyMode())
+    {
+        SC_REPORT_FATAL("DRAMSys",
+                        ("Efficiency mode is not supported by " + memSpec->memoryType).c_str());
     }
 
     // Setup the debug manager:
@@ -205,6 +212,7 @@ DRAMSys::DRAMSys(const sc_core::sc_module_name& name,
     if (simConfig->powerAnalysis)
     {
         createDRAMPowers(memspec);
+        updateDRAMPowerInterfaces(sc_core::SC_ZERO_TIME);
     }
 #endif
 
@@ -374,6 +382,20 @@ void DRAMSys::createDRAMPowers(
                 using T = std::decay_t<decltype(var)>;
                 if constexpr (StandardMapping::has_PowerType_v<T>)
                 {
+                    // Several consecutive channels can share one DRAMPower object (e.g. both
+                    // LPDDR6 sub-channels). Only the first channel of a group creates it.
+                    constexpr std::size_t channelsPerObject = StandardMapping::PowerChannelNum_v<T>;
+                    if (0 != channel % channelsPerObject)
+                        return nullptr;
+
+                    if (0 != memSpec->numberOfChannels % channelsPerObject &&
+                        memSpec->numberOfChannels > channelsPerObject)
+                    {
+                        SC_REPORT_WARNING(
+                            "DRAMSys",
+                            "Number of channels is not a multiple of the channels per DRAMPower "
+                            "object. The last DRAMPower object includes non-existing channels.");
+                    }
 
                     using Impl = typename StandardMapping::Mapping<T>::PowerType;
                     return std::make_unique<DRAMPowerAdapter>(
@@ -402,6 +424,41 @@ void DRAMSys::createDRAMPowers(
         assert((!(0 == i) || nullptr != lastDRAMPower) &&
                "The first channel must produce a DRAMPowerAdapter object");
         DRAMPowerMappings.emplace_back(lastDRAMPower);
+    }
+#endif
+}
+
+void DRAMSys::setChannelMapping(bool enable, const sc_core::sc_time& delay)
+{
+    if (enable && !memSpec->hasEfficiencyMode())
+    {
+        SC_REPORT_FATAL("DRAMSys",
+                        ("Efficiency mode is not supported by " + memSpec->memoryType).c_str());
+    }
+
+    if (enable == phy->isChannelMappingActive())
+        return;
+
+    phy->setChannelMappingActive(enable);
+
+#ifdef USE_DRAMPOWER
+    if (simConfig->powerAnalysis)
+        updateDRAMPowerInterfaces(delay);
+#endif
+}
+
+void DRAMSys::updateDRAMPowerInterfaces([[maybe_unused]] const sc_core::sc_time& delay)
+{
+#ifdef USE_DRAMPOWER
+    // Switches the interface of every physical channel on or off depending on whether the Phy
+    // routes any channel to it (e.g. the secondary sub-channels in LPDDR6 efficiency mode are
+    // unused). Calls that do not change the state of an interface are ignored by the adapter.
+    // Called during elaboration (timestamp 0, before the first command) and by
+    // setChannelMapping() during the simulation.
+    for (std::size_t channel = 0; channel < memSpec->numberOfChannels; ++channel)
+    {
+        DRAMPowerMappings[channel]->setInterfaceEnabled(
+            channel, phy->isPhysicalChannelUsed(static_cast<int>(channel)), delay);
     }
 #endif
 }

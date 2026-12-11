@@ -37,6 +37,7 @@
  *    Lukas Steiner
  *    Derek Christ
  *    Marco Mörz
+ *    Nico Schubert
  */
 
 #ifndef DRAMSYS_H
@@ -127,6 +128,14 @@ public:
     void registerIdleCallback(const std::function<void()>& idleCallback);
 
     /**
+     * Activates/deactivates the channel mapping of the Phy (e.g. LPDDR6 efficiency mode) and
+     * switches the DRAMPower interfaces of the physical channels on/off accordingly at
+     * sc_time_stamp() + delay. Only allowed for standards with MemSpec::hasEfficiencyMode().
+     * The caller has to ensure that no commands are in flight on the affected channels.
+     */
+    void setChannelMapping(bool enable, const sc_core::sc_time& delay = sc_core::SC_ZERO_TIME);
+
+    /**
      * Serializes the current state of DRAMSys and all submodules for saving it into a checkpoint.
      */
     void serialize(std::filesystem::path const& checkpointPath) const;
@@ -146,6 +155,7 @@ private:
                                                   const MemSpec& memSpec,
                                                   const AddressDecoder& addressDecoder);
     void createDRAMPowers(const DRAMUtils::MemSpec::MemSpecVariant& memSpecVar);
+    void updateDRAMPowerInterfaces(const sc_core::sc_time& delay);
     static std::unique_ptr<CheckerIF> createChecker(MemSpec const& memSpec);
 
     std::unique_ptr<Arbiter> createArbiter();

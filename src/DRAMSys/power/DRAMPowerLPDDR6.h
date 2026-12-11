@@ -1,7 +1,6 @@
 #ifndef DRAMPowerLPDDR6_H
 #define DRAMPowerLPDDR6_H
 
-#include "DRAMSys/power/DRAMPowerTypes.h"
 #include "DRAMSys/common/Deserialize.h"
 #include "DRAMSys/common/Serialize.h"
 #include "DRAMSys/common/dramExtensions.h"
@@ -15,6 +14,10 @@
 #include <DRAMPower/standards/lpddr6/types.h>
 
 #include <algorithm>
+#include <array>
+#include <cassert>
+#include <cmath>
+#include <cstddef>
 #include <systemc>
 #include <tlm>
 
@@ -22,6 +25,13 @@
 namespace DRAMSys
 {
 
+// One object models one LPDDR6 channel consisting of two sub-channels (SC0/SC1), i.e. two
+// DRAMSys channels. Each sub-channel has its own core and its own interface.
+//
+// The object is agnostic of the efficiency mode: the Phy decides on which physical sub-channel
+// a command is transmitted. The core is selected by the logical channel (the sub-channel the
+// command belongs to), the interface by the physical channel. DRAMSys switches the interfaces of
+// unused physical channels off via setInterfaceEnabled().
 class DRAMPowerLPDDR6 : public Deserialize, public Serialize {
 // Public type definitions
 public:
@@ -35,52 +45,53 @@ public:
     using CalcInterface_t = typename Standard_t::CalcInterface_t;
 
 // Public constructors / assignment operators
-    DRAMPowerLPDDR6(const DRAMUtilsMemSpec_t& memSpec, const DRAMPower::config::SimConfig& config, EfficiencyMode mode = EfficiencyMode::NormalMode)
+    DRAMPowerLPDDR6(const DRAMUtilsMemSpec_t& memSpec, const DRAMPower::config::SimConfig& config)
         : memSpec(memSpec)
+        , config(config)
         , tCK(sc_core::sc_time(memSpec.memtimingspec.tCK, sc_core::SC_SEC))
         , groupsPerRank(memSpec.memarchitecturespec.nbrOfBankGroups)
         , banksPerRank(memSpec.memarchitecturespec.nbrOfBanks)
+        , numSubChannels(static_cast<std::ptrdiff_t>(std::min<uint64_t>(NUMINTERFACES, memSpec.memarchitecturespec.nbrOfChannels)))
         , cores{Core_t(memSpec), Core_t(memSpec)}
         , interfaces{Interface_t(memSpec, config), Interface_t(memSpec, config)}
-        , mode(mode)
     {}
 
 // Public member functions:
-    void setEfficiencyMode(DRAMPower::timestamp_t timestamp, EfficiencyMode mode) {
-        this->mode = mode;
-        Interface_t& interface = interfaces[1];
-        switch(mode) {
-            case EfficiencyMode::NormalMode:
-                if (!interface.isEnabled()) interface.enable(timestamp);
-                break;
-            case EfficiencyMode::EfficiencyMode:
-                if (interface.isEnabled()) interface.disable(timestamp);
-                break;
+    // Starts/stops CK (and WCK in WCK-always-on mode) of the interface of the given physical
+    // sub-channel. Calls that do not change the state are ignored.
+    // A call at timestamp 0 sets the initial state and must happen before the first command.
+    // NOTE: DRAMPower requires a state change to happen strictly after the previous one.
+    void setInterfaceEnabled(std::size_t physicalChannel, DRAMPower::timestamp_t timestamp, bool enabled) {
+        Interface_t& interface = interfaces[physicalChannel % NUMINTERFACES];
+        if (enabled == interface.isEnabled())
+            return;
+        
+        if (0 == timestamp) {
+            // The clocks are started at 0 and cannot be stopped at the same timestamp, so the
+            // interface is recreated in the requested state instead.
+            // not really elegant but works
+            assert(0 == interface.getLastCommandTime() && "Initial state set after the first command");
+            interface = Interface_t(memSpec, config, enabled);
+            return;
         }
-    }
-
-    EfficiencyMode getEfficiencyMode() const {
-        return mode;
+        
+        if (enabled)
+            interface.enable(timestamp);
+        else
+            interface.disable(timestamp);
     }
 
     static constexpr std::size_t getInterfaceCount()  {
         return NUMINTERFACES;
     }
 
-    void doCommand(std::size_t channel, const DRAMPower::LPDDR6Command& command) {
-        channel %= NUMINTERFACES;
-        cores[channel].doCommand(command);
-        switch (mode) {
-            case EfficiencyMode::NormalMode:
-                interfaces[channel].doCommand(command);
-                break;
-            case EfficiencyMode::EfficiencyMode:
-                interfaces[0].doCommand(command);
-                break;
-        }
+    void doCommand(std::size_t logicalChannel, std::size_t physicalChannel, const DRAMPower::LPDDR6Command& command) {
+        cores[logicalChannel % NUMINTERFACES].doCommand(command);
+        interfaces[physicalChannel % NUMINTERFACES].doCommand(command);
     }
 
-    void doCommand([[maybe_unused]] std::size_t channel,
+    void doCommand(std::size_t logicalChannel,
+                     std::size_t physicalChannel,
                      const tlm::tlm_generic_payload& trans,
                      Command dramCommand,
                      const sc_core::sc_time& delay) {
@@ -107,23 +118,25 @@ public:
         target.rank = rank;
         target.row = row;
         target.column = column;
-        target.subChannel = EfficiencyMode::EfficiencyMode == mode  ? channel % NUMINTERFACES : 0;
+        // SC operand (CA3 at F1): sub-channel the command belongs to. Only evaluated by the
+        // device in efficiency mode, a valid level ("V") in normal mode.
+        target.subChannel = logicalChannel % NUMINTERFACES;
 
         // TODO read, write data for interface calculation
         uint8_t* data = trans.get_data_ptr();                  // Can be nullptr if no data
         auto datasize = trans.get_data_length() * 8; // Is always set
 
         DRAMPower::LPDDR6Command command(cycle, dramCommand.toDRAMPowerCommand(), target, data, datasize);
-        doCommand(channel, command);
+        doCommand(logicalChannel, physicalChannel, command);
     }
 
     void getWindowStats(DRAMPower::timestamp_t timestamp, DRAMPower::SimulationStats& stats) {
-        std::for_each(cores.begin(), cores.end(), [timestamp, &stats](Core_t& core) {
+        std::for_each(cores.begin(), cores.begin() + numSubChannels, [timestamp, &stats](Core_t& core) {
             DRAMPower::SimulationStats localstats{};
             core.getWindowStats(timestamp, localstats);
             stats += localstats;
         });
-        std::for_each(interfaces.begin(), interfaces.end(), [timestamp, &stats](Interface_t& interface) {
+        std::for_each(interfaces.begin(), interfaces.begin() + numSubChannels, [timestamp, &stats](Interface_t& interface) {
             DRAMPower::SimulationStats localstats{};
             interface.getWindowStats(timestamp, localstats);
             stats += localstats;
@@ -138,10 +151,10 @@ public:
 
     [[nodiscard]] DRAMPower::timestamp_t getLastCommandTime() {
         DRAMPower::timestamp_t max = 0;
-        std::for_each(cores.begin(), cores.end(), [&max](Core_t& core) {
+        std::for_each(cores.begin(), cores.begin() + numSubChannels, [&max](Core_t& core) {
             max = std::max(max, core.getLastCommandTime());
         });
-        std::for_each(interfaces.begin(), interfaces.end(), [&max](Interface_t& interface) {
+        std::for_each(interfaces.begin(), interfaces.begin() + numSubChannels, [&max](Interface_t& interface) {
             max = std::max(max, interface.getLastCommandTime());
         });
         return max;
@@ -220,12 +233,15 @@ public:
 // Private member variables
 private:
     MemSpec_t memSpec;
+    DRAMPower::config::SimConfig config;
     sc_core::sc_time tCK;
     uint64_t groupsPerRank{};
     uint64_t banksPerRank{};
+    // Number of simulated sub-channels (1 if the memspec only models a single sub-channel).
+    // Cores and interfaces of non-simulated sub-channels are excluded from the statistics.
+    std::ptrdiff_t numSubChannels;
     std::array<Core_t, NUMINTERFACES> cores;
     std::array<Interface_t, NUMINTERFACES> interfaces;
-    EfficiencyMode mode;
 };
 
 } // namespace DRAMSys
