@@ -57,7 +57,6 @@ public:
 private:
     const unsigned requestBufferSize;
     std::vector<unsigned> numRequestsOnBank;
-    std::size_t lastBankID = 0;
     unsigned numReadRequests = 0;
     unsigned numWriteRequests = 0;
 };

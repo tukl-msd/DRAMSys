@@ -36,6 +36,8 @@
 
 #include "DRAMSys/common/dramExtensions.h"
 
+#include <algorithm>
+
 using namespace tlm;
 
 namespace DRAMSys
@@ -49,13 +51,18 @@ BufferCounterBankwise::BufferCounterBankwise(unsigned requestBufferSize, unsigne
 
 bool BufferCounterBankwise::hasBufferSpace(unsigned entries) const
 {
-    return (numRequestsOnBank[lastBankID] + entries <= requestBufferSize);
+    if (entries > requestBufferSize)
+        return false;
+
+    return std::all_of(numRequestsOnBank.begin(),
+                       numRequestsOnBank.end(),
+                       [this, entries](unsigned numRequests)
+                       { return numRequests <= requestBufferSize - entries; });
 }
 
 void BufferCounterBankwise::storeRequest(const tlm_generic_payload& trans)
 {
-    lastBankID = static_cast<std::size_t>(ControllerExtension::getBank(trans));
-    numRequestsOnBank[lastBankID]++;
+    numRequestsOnBank[static_cast<std::size_t>(ControllerExtension::getBank(trans))]++;
     if (trans.is_read())
         numReadRequests++;
     else
