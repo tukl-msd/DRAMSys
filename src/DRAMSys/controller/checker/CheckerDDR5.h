@@ -1,0 +1,52 @@
+// Minimal DDR5 timing checker: single rank, all-bank refresh, no power-down.
+
+#ifndef CHECKERDDR5_H
+#define CHECKERDDR5_H
+
+#include "DRAMSys/controller/checker/CheckerIF.h"
+#include "DRAMSys/configuration/memspec/MemSpecDDR5.h"
+#include "DRAMSys/controller/McConfig.h"
+
+#include <queue>
+
+namespace DRAMSys
+{
+
+class CheckerDDR5 final : public CheckerIF
+{
+public:
+    CheckerDDR5(const MemSpecDDR5& memSpec, const McConfig& config);
+    [[nodiscard]] sc_core::sc_time timeToSatisfyConstraints(Command command, const tlm::tlm_generic_payload& payload, int controllerID) const override;
+    void insert(Command command, const tlm::tlm_generic_payload& payload, int controllerID) override;
+
+private:
+    const MemSpecDDR5& memSpec;
+
+    sc_core::sc_time tBURST;
+    sc_core::sc_time tRDWR;
+    sc_core::sc_time tWRRD_S;
+    sc_core::sc_time tWRRD_L;
+    sc_core::sc_time tRDAACT;
+    sc_core::sc_time tWRPRE;
+    sc_core::sc_time tWRAACT;
+
+    template<typename T>
+    using CommandArray = std::array<T, Command::END_ENUM>;
+    template<typename T>
+    using BankVector = ControllerVector<Bank, T>;
+    template<typename T>
+    using BankGroupVector = ControllerVector<BankGroup, T>;
+    template<typename T>
+    using RankVector = ControllerVector<Rank, T>;
+
+    CommandArray<BankVector<sc_core::sc_time>> nextCommandByBank;
+    CommandArray<BankGroupVector<sc_core::sc_time>> nextCommandByBankGroup;
+    CommandArray<RankVector<sc_core::sc_time>> nextCommandByRank;
+
+    RankVector<std::queue<sc_core::sc_time>> last4ActivatesOnRank;
+    std::vector<sc_core::sc_time> nextCommandOnBus;
+};
+
+} // namespace DRAMSys
+
+#endif // CHECKERDDR5_H

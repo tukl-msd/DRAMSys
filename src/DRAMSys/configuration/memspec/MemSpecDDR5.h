@@ -1,0 +1,62 @@
+// Minimal DDR5 memory spec: one rank per channel, all-bank refresh, no power-down.
+
+#ifndef MEMSPECDDR5_H
+#define MEMSPECDDR5_H
+
+#include "DRAMSys/configuration/memspec/MemSpec.h"
+
+#include <DRAMUtils/memspec/standards/MemSpecDDR5.h>
+
+#include <systemc>
+
+namespace DRAMSys
+{
+
+class MemSpecDDR5 final : public MemSpec
+{
+public:
+    explicit MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec);
+
+    const sc_core::sc_time tRAS;
+    const sc_core::sc_time tRC;
+    const sc_core::sc_time tRCD;
+    const sc_core::sc_time tRP;
+    const sc_core::sc_time tRTP;
+    const sc_core::sc_time tRL;
+    const sc_core::sc_time tRPRE;
+    const sc_core::sc_time tWL;
+    const sc_core::sc_time tWPRE;
+    const sc_core::sc_time tWR;
+    const sc_core::sc_time tRFC;
+    const sc_core::sc_time tREFI;
+    const sc_core::sc_time tCCD_S;
+    const sc_core::sc_time tCCD_L;
+    const sc_core::sc_time tCCD_M;
+    const sc_core::sc_time tCCD_S_WR;
+    const sc_core::sc_time tCCD_L_WR;
+    const sc_core::sc_time tCCD_L_WR2;
+    const sc_core::sc_time tCCD_M_WR;
+    const sc_core::sc_time tRRD_S;
+    const sc_core::sc_time tRRD_L;
+    const sc_core::sc_time tFAW;
+    const sc_core::sc_time tWTR_S;
+    const sc_core::sc_time tWTR_L;
+    const sc_core::sc_time tWTR_M;
+    const sc_core::sc_time tRTRS;
+
+    void print() const override;
+
+    [[nodiscard]] sc_core::sc_time getRefreshIntervalAB() const override;
+
+    [[nodiscard]] sc_core::sc_time
+    getExecutionTime(Command command, const tlm::tlm_generic_payload& payload) const override;
+    [[nodiscard]] TimeInterval
+    getIntervalOnDataStrobe(Command command,
+                            const tlm::tlm_generic_payload& payload) const override;
+
+    [[nodiscard]] bool requiresMaskedWrite(const tlm::tlm_generic_payload& payload) const override;
+};
+
+} // namespace DRAMSys
+
+#endif // MEMSPECDDR5_H
