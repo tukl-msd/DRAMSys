@@ -89,6 +89,33 @@ void sendUnsupportedCheck(const DRAMSys::CheckerDDR5& checker,
         checker.timeToSatisfyConstraints(DRAMSys::Command::REFDB, payload, 0));
 }
 
+void expectNonzeroTotalEnergy(DRAMSys::DRAMSys& dramsys)
+{
+    sc_core::sc_object* powerObj = nullptr;
+    for (auto* child : dramsys.get_child_objects())
+    {
+        if (std::string_view(child->basename()) == "drampoweradapter0")
+            powerObj = child;
+    }
+    ASSERT_NE(powerObj, nullptr);
+    auto* provider = dynamic_cast<DRAMSys::Stats::StatsProvider*>(powerObj);
+    ASSERT_NE(provider, nullptr);
+    provider->updateStats();
+    const auto& group = provider->getStatGroup();
+    bool foundTotalEnergy = false;
+    for (const auto& stat : group.stats)
+    {
+        if (stat->name == "TotalEnergy")
+        {
+            const auto* scalar = dynamic_cast<const DRAMSys::Stats::ScalarStat*>(stat.get());
+            ASSERT_NE(scalar, nullptr);
+            EXPECT_GT(scalar->value, 0.0);
+            foundTotalEnergy = true;
+        }
+    }
+    EXPECT_TRUE(foundTotalEnergy);
+}
+
 } // namespace
 
 class DDR5DeathTest : public testing::Test
@@ -521,29 +548,7 @@ TEST_F(DDR5SimulationTest, SameBankRefreshPowerDownAndPowerAnalysis)
     sc_core::sc_start(limit);
     EXPECT_LT(sc_core::sc_time_stamp(), limit);
 
-    sc_core::sc_object* powerObj = nullptr;
-    for (auto* child : dramsys.get_child_objects())
-    {
-        if (std::string_view(child->basename()) == "drampoweradapter0")
-            powerObj = child;
-    }
-    ASSERT_NE(powerObj, nullptr);
-    auto* provider = dynamic_cast<DRAMSys::Stats::StatsProvider*>(powerObj);
-    ASSERT_NE(provider, nullptr);
-    provider->updateStats();
-    const auto& group = provider->getStatGroup();
-    bool foundTotalEnergy = false;
-    for (const auto& stat : group.stats)
-    {
-        if (stat->name == "TotalEnergy")
-        {
-            const auto* scalar = dynamic_cast<const DRAMSys::Stats::ScalarStat*>(stat.get());
-            ASSERT_NE(scalar, nullptr);
-            EXPECT_GT(scalar->value, 0.0);
-            foundTotalEnergy = true;
-        }
-    }
-    EXPECT_TRUE(foundTotalEnergy);
+    expectNonzeroTotalEnergy(dramsys);
 }
 
 TEST_F(DDR5SimulationTest, RefreshManagementWithSameBankRefresh)
@@ -613,6 +618,7 @@ TEST_F(DDR5SimulationTest, SelfRefreshInStaggeredPowerDown)
         const sc_time limit(10, SC_US);
         sc_core::sc_start(limit);
         EXPECT_LT(sc_core::sc_time_stamp(), limit);
+        expectNonzeroTotalEnergy(dramsys);
     }
 
     sqlite3* db = nullptr;
