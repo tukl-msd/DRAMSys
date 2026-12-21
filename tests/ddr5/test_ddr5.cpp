@@ -1636,6 +1636,72 @@ TEST(DDR5Checker, AllBanksIdleTrackingAndRankIsolation)
     }
 }
 
+class DDR5StartupTest : public SystemCTest
+{
+};
+
+TEST_F(DDR5StartupTest, StartupSequenceBeforeTraffic)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+    const DRAMSys::McConfig mcConfig(defaultMcConfig(), memSpec.tCK);
+    DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+
+    tlm::tlm_generic_payload payload;
+    setPayloadBank(payload, 0);
+    const DRAMSys::Command zqStart(DRAMSys::Command::MPC, DRAMSys::Command::MPC_ZQCST);
+    const DRAMSys::Command zqLatch(DRAMSys::Command::MPC, DRAMSys::Command::MPC_ZQCLH);
+    const sc_time tBurst = memSpec.tCK * 8.0;
+
+    auto advanceAndInsert = [&](DRAMSys::Command command)
+    {
+        const sc_time ready = checker.timeToSatisfyConstraints(command, payload, 0);
+        EXPECT_GE(ready, sc_core::sc_time_stamp());
+        if (ready > sc_core::sc_time_stamp())
+            sc_core::sc_start(ready - sc_core::sc_time_stamp());
+        EXPECT_EQ(sc_core::sc_time_stamp(), ready);
+        checker.insert(command, payload, 0);
+        return ready;
+    };
+
+    EXPECT_EQ(sc_core::sc_time_stamp(), SC_ZERO_TIME);
+    const sc_time mrwTime = advanceAndInsert(DRAMSys::Command::MRW);
+    EXPECT_EQ(checker.timeToSatisfyConstraints(zqStart, payload, 0),
+              mrwTime + memSpec.tMRD);
+
+    const sc_time zqStartTime = advanceAndInsert(zqStart);
+    EXPECT_EQ(checker.timeToSatisfyConstraints(zqLatch, payload, 0),
+              zqStartTime + memSpec.tZQCAL);
+
+    const sc_time zqLatchTime = advanceAndInsert(zqLatch);
+    EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::VREFCA, payload, 0),
+              zqLatchTime + memSpec.tZQLAT);
+
+    const sc_time vrefCaTime = advanceAndInsert(DRAMSys::Command::VREFCA);
+    EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::VREFCS, payload, 0),
+              vrefCaTime + memSpec.tVrefCA_Delay);
+
+    const sc_time vrefCsTime = advanceAndInsert(DRAMSys::Command::VREFCS);
+    EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::ACT, payload, 0),
+              vrefCsTime + memSpec.tVrefCS_Delay);
+
+    const sc_time actTime = advanceAndInsert(DRAMSys::Command::ACT);
+    EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::WR, payload, 0),
+              actTime + memSpec.tRCD);
+    EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::RD, payload, 0),
+              actTime + memSpec.tRCD);
+
+    const sc_time wrTime = advanceAndInsert(DRAMSys::Command::WR);
+    EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::RD, payload, 0),
+              wrTime + memSpec.tWL + tBurst + memSpec.tWTR_L);
+
+    const sc_time rdTime = advanceAndInsert(DRAMSys::Command::RD);
+    EXPECT_GT(rdTime, wrTime);
+}
+
 class DDR5SimulationTest : public SystemCTest
 {
 };
