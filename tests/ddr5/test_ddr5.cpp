@@ -15,9 +15,11 @@
 #include <DRAMUtils/memspec/MemSpec.h>
 
 #include <gtest/gtest.h>
+#include <sqlite3.h>
 
 #include <algorithm>
 #include <array>
+#include <filesystem>
 #include <iostream>
 #include <optional>
 #include <string>
@@ -512,7 +514,7 @@ TEST_F(DDR5SimulationTest, SameBankRefreshPowerDownAndPowerAnalysis)
         initiator.appendTestTransaction(
             {sc_time(i * 200, SC_NS), Command::Write, static_cast<uint64_t>(i) << 12, data});
     }
-    // The idle gap lets the controller enter power-down and self-refresh.
+    // The idle gap lets the controller enter power-down.
     initiator.appendTestTransaction({sc_time(45 * 200 + 2000, SC_NS), Command::Read, 0, data});
 
     const sc_time limit(100, SC_US);
@@ -575,6 +577,67 @@ TEST_F(DDR5SimulationTest, RefreshManagementWithSameBankRefresh)
     const sc_time limit(15, SC_US);
     sc_core::sc_start(limit);
     EXPECT_LT(sc_core::sc_time_stamp(), limit);
+}
+
+TEST_F(DDR5SimulationTest, SelfRefreshInStaggeredPowerDown)
+{
+    using sc_core::SC_NS;
+    using sc_core::SC_US;
+    using sc_core::sc_time;
+    using Command = ListInitiator::TestTransactionData::Command;
+
+    constexpr const char* databasePath = "ddr5-self-refresh.tdb";
+    std::filesystem::remove(databasePath);
+
+    DRAMSys::Config::Configuration config = DRAMSys::Config::from_path("ddr5/config.json");
+    // Closed pages let the rank reach precharge power-down, where a refresh tick starts
+    // self-refresh.
+    config.mcconfig.PagePolicy = DRAMSys::Config::PagePolicyType::Closed;
+    config.mcconfig.PowerDownPolicy = DRAMSys::Config::PowerDownPolicyType::Staggered;
+    config.mcconfig.RefreshPolicy = DRAMSys::Config::RefreshPolicyType::SameBank;
+    // DRAMPower 6.3.1 has no DDR5 SREFEX command-bus pattern, so power analysis cannot handle
+    // self-refresh exit.
+    config.simconfig.PowerAnalysis = false;
+    config.simconfig.DatabaseRecording = true;
+    config.simulationid = "ddr5-self-refresh";
+    {
+        DRAMSys::DRAMSys dramsys("DDR5SelfRefresh", config);
+        DRAMSys::PhysicalStorage storage(dramsys.memorySize());
+        dramsys.setBackingStore(storage.data());
+        DRAMSys::MemoryManager memoryManager(true);
+        ListInitiator initiator("initiator", memoryManager);
+        initiator.iSocket.bind(dramsys.tSocket);
+
+        const std::vector<uint8_t> data(64, 0x5A);
+        initiator.appendTestTransaction({sc_time(0, SC_NS), Command::Write, 0, data});
+        // The idle gap crosses a refresh tick; the read then leaves self-refresh.
+        initiator.appendTestTransaction({sc_time(2, SC_US), Command::Read, 0, data});
+
+        const sc_time limit(10, SC_US);
+        sc_core::sc_start(limit);
+        EXPECT_LT(sc_core::sc_time_stamp(), limit);
+    }
+
+    sqlite3* db = nullptr;
+    ASSERT_EQ(sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+    sqlite3_stmt* statement = nullptr;
+    ASSERT_EQ(sqlite3_prepare_v2(db,
+                                 "SELECT DISTINCT c.name FROM commands c "
+                                 "JOIN command_strobes s ON s.command_id = c.id "
+                                 "WHERE c.name IN ('SREFEN', 'SREFEX')",
+                                 -1,
+                                 &statement,
+                                 nullptr),
+              SQLITE_OK);
+    std::vector<std::string> commands;
+    while (sqlite3_step(statement) == SQLITE_ROW)
+        commands.emplace_back(reinterpret_cast<const char*>(sqlite3_column_text(statement, 0)));
+    sqlite3_finalize(statement);
+    sqlite3_close(db);
+    std::filesystem::remove(databasePath);
+
+    EXPECT_NE(std::find(commands.begin(), commands.end(), "SREFEN"), commands.end());
+    EXPECT_NE(std::find(commands.begin(), commands.end(), "SREFEX"), commands.end());
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)

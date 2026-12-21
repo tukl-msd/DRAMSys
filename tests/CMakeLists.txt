@@ -21,6 +21,7 @@ target_link_libraries(tests_dramsys
     nlohmann_json::nlohmann_json
     GTest::gtest
     GTest::gtest_main
+    SQLite3::SQLite3
 )
 
 gtest_discover_tests(tests_dramsys
