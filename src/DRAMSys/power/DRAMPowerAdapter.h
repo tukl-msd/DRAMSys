@@ -89,6 +89,7 @@ private:
         double coreEnergy = 0;
         double interfaceEnergy = 0;
         double totalEnergy = 0;
+        double selfRefreshEnergy = 0;
         double averagePower = 0;
     };
 
@@ -99,6 +100,7 @@ private:
     public:
         Stats::ScalarStat& totalEnergy;
         Stats::ScalarStat& coreEnergy;
+        Stats::ScalarStat& selfRefreshEnergy;
         Stats::ScalarStat& interfaceEnergy;
         Stats::ScalarStat& averagePower;
 

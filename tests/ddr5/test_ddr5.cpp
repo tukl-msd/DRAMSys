@@ -89,31 +89,58 @@ void sendUnsupportedCheck(const DRAMSys::CheckerDDR5& checker,
         checker.timeToSatisfyConstraints(DRAMSys::Command::REFDB, payload, 0));
 }
 
-void expectNonzeroTotalEnergy(DRAMSys::DRAMSys& dramsys)
+struct PowerStats
 {
+    double totalEnergy = 0.0;
+    double selfRefreshEnergy = 0.0;
+    bool foundTotalEnergy = false;
+    bool foundSelfRefreshEnergy = false;
+};
+
+PowerStats readPowerStats(DRAMSys::DRAMSys& dramsys)
+{
+    PowerStats values;
     sc_core::sc_object* powerObj = nullptr;
     for (auto* child : dramsys.get_child_objects())
     {
         if (std::string_view(child->basename()) == "drampoweradapter0")
             powerObj = child;
     }
-    ASSERT_NE(powerObj, nullptr);
+    EXPECT_NE(powerObj, nullptr);
+    if (powerObj == nullptr)
+        return values;
     auto* provider = dynamic_cast<DRAMSys::Stats::StatsProvider*>(powerObj);
-    ASSERT_NE(provider, nullptr);
+    EXPECT_NE(provider, nullptr);
+    if (provider == nullptr)
+        return values;
     provider->updateStats();
-    const auto& group = provider->getStatGroup();
-    bool foundTotalEnergy = false;
-    for (const auto& stat : group.stats)
+    for (const auto& stat : provider->getStatGroup().stats)
     {
+        if (stat->name != "TotalEnergy" && stat->name != "SelfRefreshEnergy")
+            continue;
+        const auto* scalar = dynamic_cast<const DRAMSys::Stats::ScalarStat*>(stat.get());
+        EXPECT_NE(scalar, nullptr);
+        if (scalar == nullptr)
+            continue;
         if (stat->name == "TotalEnergy")
         {
-            const auto* scalar = dynamic_cast<const DRAMSys::Stats::ScalarStat*>(stat.get());
-            ASSERT_NE(scalar, nullptr);
-            EXPECT_GT(scalar->value, 0.0);
-            foundTotalEnergy = true;
+            values.totalEnergy = scalar->value;
+            values.foundTotalEnergy = true;
+        }
+        else
+        {
+            values.selfRefreshEnergy = scalar->value;
+            values.foundSelfRefreshEnergy = true;
         }
     }
-    EXPECT_TRUE(foundTotalEnergy);
+    return values;
+}
+
+void expectNonzeroTotalEnergy(DRAMSys::DRAMSys& dramsys)
+{
+    const PowerStats stats = readPowerStats(dramsys);
+    EXPECT_TRUE(stats.foundTotalEnergy);
+    EXPECT_GT(stats.totalEnergy, 0.0);
 }
 
 } // namespace
@@ -618,7 +645,13 @@ TEST_F(DDR5SimulationTest, SelfRefreshInStaggeredPowerDown)
         const sc_time limit(10, SC_US);
         sc_core::sc_start(limit);
         EXPECT_LT(sc_core::sc_time_stamp(), limit);
-        expectNonzeroTotalEnergy(dramsys);
+        const PowerStats stats = readPowerStats(dramsys);
+        EXPECT_TRUE(stats.foundTotalEnergy);
+        EXPECT_GT(stats.totalEnergy, 0.0);
+        EXPECT_TRUE(stats.foundSelfRefreshEnergy);
+        EXPECT_GT(stats.selfRefreshEnergy, 0.0);
+        // Total energy must include the self-refresh energy, not only the access energy.
+        EXPECT_GE(stats.totalEnergy, stats.selfRefreshEnergy);
     }
 
     sqlite3* db = nullptr;
