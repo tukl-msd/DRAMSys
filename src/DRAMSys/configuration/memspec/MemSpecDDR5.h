@@ -1,4 +1,4 @@
-// Minimal DDR5 memory spec: one rank per channel, all-bank refresh, no power-down.
+// Minimal DDR5 memory spec: one rank per channel, all-bank and same-bank refresh, refresh management, and power-down.
 
 #ifndef MEMSPECDDR5_H
 #define MEMSPECDDR5_H
@@ -28,7 +28,10 @@ public:
     const sc_core::sc_time tWPRE;
     const sc_core::sc_time tWR;
     const sc_core::sc_time tRFC;
+    const sc_core::sc_time tRFCsb;
     const sc_core::sc_time tREFI;
+    const sc_core::sc_time tREFISB;
+    const sc_core::sc_time tREFSBRD;
     const sc_core::sc_time tCCD_S;
     const sc_core::sc_time tCCD_L;
     const sc_core::sc_time tCCD_M;
@@ -43,10 +46,20 @@ public:
     const sc_core::sc_time tWTR_L;
     const sc_core::sc_time tWTR_M;
     const sc_core::sc_time tRTRS;
+    const sc_core::sc_time tCPDED;
+    const sc_core::sc_time tPD;
+    const sc_core::sc_time tXP;
+    const sc_core::sc_time tACTPDEN;
+    const sc_core::sc_time tPRPDEN;
+    const sc_core::sc_time tREFPDEN;
 
     void print() const override;
 
     [[nodiscard]] sc_core::sc_time getRefreshIntervalAB() const override;
+    [[nodiscard]] sc_core::sc_time getRefreshIntervalSB() const override;
+    [[nodiscard]] unsigned getRAAIMT() const override;
+    [[nodiscard]] unsigned getRAAMMT() const override;
+    [[nodiscard]] unsigned getRAADEC() const override;
 
     [[nodiscard]] sc_core::sc_time
     getExecutionTime(Command command, const tlm::tlm_generic_payload& payload) const override;
@@ -55,6 +68,11 @@ public:
                             const tlm::tlm_generic_payload& payload) const override;
 
     [[nodiscard]] bool requiresMaskedWrite(const tlm::tlm_generic_payload& payload) const override;
+
+private:
+    unsigned raaimt;
+    unsigned raammt;
+    unsigned raadec;
 };
 
 } // namespace DRAMSys

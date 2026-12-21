@@ -37,9 +37,12 @@ MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
     tRFC((memSpec.memarchitecturespec.RefMode == RefModeTypeDDR5::REF_MODE_2) ?
         (tCK * memSpec.memtimingspec.RFC2_slr)
              : (tCK * memSpec.memtimingspec.RFC1_slr)),
+    tRFCsb(tCK * memSpec.memtimingspec.RFCsb_slr),
     tREFI((memSpec.memarchitecturespec.RefMode == RefModeTypeDDR5::REF_MODE_2) ?
         (tCK * memSpec.memtimingspec.REFI2)
               : (tCK * memSpec.memtimingspec.REFI1)),
+    tREFISB(tCK * memSpec.memtimingspec.REFISB),
+    tREFSBRD(tCK * memSpec.memtimingspec.REFSBRD_slr),
     tCCD_S(tCK * memSpec.memtimingspec.CCD_S_slr),
     tCCD_L(tCK * memSpec.memtimingspec.CCD_L_slr),
     tCCD_M(tCK * memSpec.memtimingspec.CCD_M_slr),
@@ -53,7 +56,16 @@ MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
     tWTR_S(tCK * memSpec.memtimingspec.WTR_S),
     tWTR_L(tCK * memSpec.memtimingspec.WTR_L),
     tWTR_M(tCK * memSpec.memtimingspec.WTR_M),
-    tRTRS(tCK * memSpec.memtimingspec.RTRS)
+    tRTRS(tCK * memSpec.memtimingspec.RTRS),
+    tCPDED(tCK * memSpec.memtimingspec.CPDED),
+    tPD(tCK * memSpec.memtimingspec.PD),
+    tXP(tCK * memSpec.memtimingspec.XP),
+    tACTPDEN(tCK * memSpec.memtimingspec.ACTPDEN),
+    tPRPDEN(tCK * memSpec.memtimingspec.PRPDEN),
+    tREFPDEN(tCK * memSpec.memtimingspec.REFPDEN),
+    raaimt(static_cast<unsigned>(memSpec.memarchitecturespec.RAAIMT)),
+    raammt(static_cast<unsigned>(memSpec.memarchitecturespec.RAAMMT)),
+    raadec(static_cast<unsigned>(memSpec.memarchitecturespec.RAADEC))
 {
     if (RefModeTypeDDR5::INVALID == memSpec.memarchitecturespec.RefMode)
         SC_REPORT_FATAL("MemSpecDDR5",
@@ -99,10 +111,30 @@ sc_time MemSpecDDR5::getRefreshIntervalAB() const
     return tREFI;
 }
 
+sc_time MemSpecDDR5::getRefreshIntervalSB() const
+{
+    return tREFISB;
+}
+
+unsigned MemSpecDDR5::getRAAIMT() const
+{
+    return raaimt;
+}
+
+unsigned MemSpecDDR5::getRAAMMT() const
+{
+    return raammt;
+}
+
+unsigned MemSpecDDR5::getRAADEC() const
+{
+    return raadec;
+}
+
 sc_time MemSpecDDR5::getExecutionTime(Command command,
                                       [[maybe_unused]] const tlm_generic_payload& payload) const
 {
-    if (command == Command::PREPB || command == Command::PREAB)
+    if (command == Command::PREPB || command == Command::PRESB || command == Command::PREAB)
         return tRP;
 
     if (command == Command::ACT)
@@ -120,8 +152,11 @@ sc_time MemSpecDDR5::getExecutionTime(Command command,
     if (command == Command::WRA || command == Command::MWRA)
         return tWL + burstDuration + tWR + tRP;
 
-    if (command == Command::REFAB)
+    if (command == Command::REFAB || command == Command::RFMAB)
         return tRFC;
+
+    if (command == Command::REFSB || command == Command::RFMSB)
+        return tRFCsb;
 
     SC_REPORT_FATAL("getExecutionTime",
                     "command not known or command doesn't have a fixed execution time");

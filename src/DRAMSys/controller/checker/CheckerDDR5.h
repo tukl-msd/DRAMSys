@@ -1,4 +1,4 @@
-// Minimal DDR5 timing checker: single rank, all-bank refresh, no power-down.
+// Minimal DDR5 timing checker: single rank, all-bank and same-bank refresh, refresh management, power-down.
 
 #ifndef CHECKERDDR5_H
 #define CHECKERDDR5_H
@@ -29,6 +29,9 @@ private:
     sc_core::sc_time tRDAACT;
     sc_core::sc_time tWRPRE;
     sc_core::sc_time tWRAACT;
+    sc_core::sc_time tRDPDEN;
+    sc_core::sc_time tWRPDEN;
+    sc_core::sc_time tWRAPDEN;
 
     template<typename T>
     using CommandArray = std::array<T, Command::END_ENUM>;

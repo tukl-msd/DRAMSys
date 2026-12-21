@@ -19,9 +19,9 @@
             "width": 8,
             "RefMode": 1,
             "cmdMode": 0,
-            "RAAIMT": 0,
-            "RAAMMT": 0,
-            "RAADEC": 0
+            "RAAIMT": 40,
+            "RAAMMT": 120,
+            "RAADEC": 40
         },
         "mempowerspec": {
             "vdd": 1.1,
