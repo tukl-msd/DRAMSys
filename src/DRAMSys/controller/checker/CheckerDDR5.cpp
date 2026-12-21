@@ -118,16 +118,19 @@ sc_time CheckerDDR5::timeToSatisfyConstraints(Command command,
     const auto rank = static_cast<Rank>(controllerID * memSpec.ranksPerChannel +
                                         static_cast<std::size_t>(ControllerExtension::getRank(payload)));
 
+    const std::size_t rankBase =
+        static_cast<std::size_t>(ControllerExtension::getRank(payload)) * memSpec.banksPerRank;
+
     sc_time earliestTimeToStart = sc_time_stamp();
     if (command.isGroupCommand())
     {
-        // Group commands target the same bank index in every bank group.
+        // Group commands target the same bank index in every bank group of their rank.
         for (std::size_t bankID = bankRelative % memSpec.banksPerGroup;
              bankID < memSpec.banksPerRank;
              bankID += memSpec.banksPerGroup)
             earliestTimeToStart = std::max(
                 earliestTimeToStart,
-                nextCommandByBank[command][static_cast<Bank>(bankOffset + bankID)]);
+                nextCommandByBank[command][static_cast<Bank>(bankOffset + rankBase + bankID)]);
     }
     else
         earliestTimeToStart = std::max(earliestTimeToStart, nextCommandByBank[command][bank]);
@@ -156,6 +159,7 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
     const std::size_t rankOffset = controllerID * memSpec.ranksPerChannel;
     const std::size_t rankRelative = static_cast<std::size_t>(ControllerExtension::getRank(payload));
     const auto rankAbsolute = static_cast<Rank>(rankOffset + rankRelative);
+    const std::size_t rankBase = rankRelative * memSpec.banksPerRank;
 
     PRINTDEBUGMESSAGE("CheckerDDR5",
                       "Changing state on bank " + std::to_string(bankRelative) +
@@ -185,7 +189,7 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
              bankID < memSpec.banksPerRank;
              bankID += memSpec.banksPerGroup)
         {
-            sc_time& earliest = nextCommandByBank[next][Bank(bankOffset + bankID)];
+            sc_time& earliest = nextCommandByBank[next][Bank(bankOffset + rankBase + bankID)];
             earliest = std::max(earliest, currentTime + delay);
         }
     };
@@ -195,7 +199,7 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         {
             if (bankID % memSpec.banksPerGroup == bankRelative % memSpec.banksPerGroup)
                 continue;
-            sc_time& earliest = nextCommandByBank[next][Bank(bankOffset + bankID)];
+            sc_time& earliest = nextCommandByBank[next][Bank(bankOffset + rankBase + bankID)];
             earliest = std::max(earliest, currentTime + delay);
         }
     };
@@ -203,7 +207,7 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
     {
         for (std::size_t bankID = 0; bankID < memSpec.banksPerRank; ++bankID)
         {
-            sc_time& earliest = nextCommandByBank[next][Bank(bankOffset + bankID)];
+            sc_time& earliest = nextCommandByBank[next][Bank(bankOffset + rankBase + bankID)];
             earliest = std::max(earliest, currentTime + delay);
         }
     };

@@ -1,4 +1,4 @@
-// Minimal DDR5 timing checker: single rank, all-bank and same-bank refresh, refresh management, power-down.
+// Minimal DDR5 timing checker: all-bank and same-bank refresh, refresh management, power-down.
 
 #ifndef CHECKERDDR5_H
 #define CHECKERDDR5_H

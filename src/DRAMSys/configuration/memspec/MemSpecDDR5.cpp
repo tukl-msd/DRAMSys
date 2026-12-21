@@ -71,9 +71,6 @@ MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
         SC_REPORT_FATAL("MemSpecDDR5",
                         "Invalid refresh mode! "
                         "Set 1 for normal or 2 for fine granularity refresh mode.");
-    if (memSpec.memarchitecturespec.nbrOfRanks != 1)
-        SC_REPORT_FATAL("MemSpecDDR5",
-                        "The minimal DDR5 model supports one rank per channel.");
     if (memSpec.memarchitecturespec.nbrOfBankGroups == 0 ||
         memSpec.memarchitecturespec.nbrOfBanks % memSpec.memarchitecturespec.nbrOfBankGroups != 0)
         SC_REPORT_FATAL("MemSpecDDR5",

@@ -34,10 +34,12 @@ namespace
 {
 
 constexpr std::string_view kMemSpecPath = "ddr5/ddr5-16Gbx8-4800.json";
+constexpr std::string_view kTwoRankMemSpecPath = "ddr5/ddr5-16Gbx8-4800-2rank.json";
 
-std::optional<DRAMUtils::MemSpec::MemSpecVariant> parseDDR5MemSpec()
+std::optional<DRAMUtils::MemSpec::MemSpecVariant> parseDDR5MemSpec(
+    std::string_view path = kMemSpecPath)
 {
-    return DRAMUtils::parse_memspec_from_file(kMemSpecPath);
+    return DRAMUtils::parse_memspec_from_file(std::string(path));
 }
 
 DRAMSys::Config::McConfig defaultMcConfig()
@@ -53,6 +55,26 @@ void setPayloadBank(tlm::tlm_generic_payload& payload, std::size_t bank)
                                                DRAMSys::Stack(0),
                                                DRAMSys::BankGroup(0),
                                                DRAMSys::Bank(bank),
+                                               DRAMSys::Row(0),
+                                               DRAMSys::Column(0),
+                                               16,
+                                               DRAMSys::Bank(0));
+}
+
+void setPayloadRankBank(tlm::tlm_generic_payload& payload,
+                        std::size_t rank,
+                        std::size_t bank)
+{
+    constexpr std::size_t banksPerGroup = 4;
+    constexpr std::size_t groupsPerRank = 8;
+    constexpr std::size_t banksPerRank = 32;
+    DRAMSys::ControllerExtension::setExtension(payload,
+                                               0,
+                                               DRAMSys::Rank(rank),
+                                               DRAMSys::Stack(0),
+                                               DRAMSys::BankGroup(rank * groupsPerRank +
+                                                                  bank / banksPerGroup),
+                                               DRAMSys::Bank(rank * banksPerRank + bank),
                                                DRAMSys::Row(0),
                                                DRAMSys::Column(0),
                                                16,
@@ -182,6 +204,21 @@ TEST(DDR5MemSpec, Architecture)
     EXPECT_EQ(memSpec.getSimMemSizeInBytes(), 8589934592ULL);
     EXPECT_DOUBLE_EQ(memSpec.getCommandLengthInCycles(DRAMSys::Command::RD), 2.0);
     EXPECT_EQ(memSpec.getCommandLength(DRAMSys::Command::RD), memSpec.tCK * 2.0);
+}
+
+TEST(DDR5MemSpec, TwoRanksPerChannel)
+{
+    auto variant = parseDDR5MemSpec(kTwoRankMemSpecPath);
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+
+    EXPECT_EQ(memSpec.numberOfChannels, 1);
+    EXPECT_EQ(memSpec.ranksPerChannel, 2);
+    EXPECT_EQ(memSpec.banksPerChannel, 64);
+    EXPECT_EQ(memSpec.bankGroupsPerChannel, 16);
+    EXPECT_EQ(memSpec.getSimMemSizeInBytes(), 17179869184ULL);
 }
 
 TEST(DDR5MemSpec, Timing)
@@ -542,6 +579,67 @@ TEST(DDR5Checker, PowerDownConstraints)
     }
 }
 
+TEST(DDR5Checker, MultiRankConstraintsStayInTheirRank)
+{
+    auto variant = parseDDR5MemSpec(kTwoRankMemSpecPath);
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+    const DRAMSys::McConfig mcConfig(defaultMcConfig(), memSpec.tCK);
+
+    tlm::tlm_generic_payload rank0Bank0;
+    setPayloadRankBank(rank0Bank0, 0, 0);
+    tlm::tlm_generic_payload rank0Bank1;
+    setPayloadRankBank(rank0Bank1, 0, 1);
+    tlm::tlm_generic_payload rank0Bank4;
+    setPayloadRankBank(rank0Bank4, 0, 4);
+    tlm::tlm_generic_payload rank1Bank0;
+    setPayloadRankBank(rank1Bank0, 1, 0);
+    tlm::tlm_generic_payload rank1Bank1;
+    setPayloadRankBank(rank1Bank1, 1, 1);
+    tlm::tlm_generic_payload rank1Bank4;
+    setPayloadRankBank(rank1Bank4, 1, 4);
+
+    {
+        // Same-bank refresh in rank 1 must constrain every bank group of rank 1
+        // and must not delay rank 0.
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(DRAMSys::Command::REFSB, rank1Bank0, 0);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::ACT, rank1Bank0, 0),
+                  memSpec.tRFCsb);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::ACT, rank1Bank4, 0),
+                  memSpec.tRFCsb);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::ACT, rank1Bank1, 0),
+                  memSpec.tREFSBRD);
+        const sc_time busTime = memSpec.getCommandLength(DRAMSys::Command::REFSB);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::ACT, rank0Bank0, 0),
+                  busTime);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::ACT, rank0Bank4, 0),
+                  busTime);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::ACT, rank0Bank1, 0),
+                  busTime);
+    }
+    {
+        // Precharging all banks in rank 1 must not constrain rank 0 group commands.
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(DRAMSys::Command::PREAB, rank1Bank0, 0);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::REFSB, rank1Bank4, 0),
+                  memSpec.tRP);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::REFSB, rank0Bank4, 0),
+                  memSpec.getCommandLength(DRAMSys::Command::PREAB));
+    }
+    {
+        // Power-down exit on rank 1 must not delay rank 0.
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(DRAMSys::Command::PDXP, rank1Bank0, 0);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::ACT, rank1Bank0, 0),
+                  memSpec.tXP);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::ACT, rank0Bank0, 0),
+                  memSpec.getCommandLength(DRAMSys::Command::PDXP));
+    }
+}
+
 class DDR5SimulationTest : public SystemCTest
 {
 };
@@ -674,6 +772,72 @@ TEST_F(DDR5SimulationTest, SelfRefreshInStaggeredPowerDown)
 
     EXPECT_NE(std::find(commands.begin(), commands.end(), "SREFEN"), commands.end());
     EXPECT_NE(std::find(commands.begin(), commands.end(), "SREFEX"), commands.end());
+}
+
+TEST_F(DDR5SimulationTest, TwoRankAccessRefreshAndPowerAnalysis)
+{
+    using sc_core::SC_NS;
+    using sc_core::SC_US;
+    using sc_core::sc_time;
+    using Command = ListInitiator::TestTransactionData::Command;
+
+    constexpr const char* databasePath = "ddr5-2rank.tdb";
+    std::filesystem::remove(databasePath);
+
+    DRAMSys::Config::Configuration config =
+        DRAMSys::Config::from_path("ddr5/config-2rank.json");
+    config.simconfig.DatabaseRecording = true;
+    config.simulationid = "ddr5-2rank";
+    {
+        DRAMSys::DRAMSys dramsys("DDR5TwoRankSimulation", config);
+        EXPECT_EQ(dramsys.memorySize(), 17179869184ULL);
+        DRAMSys::PhysicalStorage storage(dramsys.memorySize());
+        dramsys.setBackingStore(storage.data());
+        DRAMSys::MemoryManager memoryManager(true);
+        ListInitiator initiator("initiator", memoryManager);
+        initiator.iSocket.bind(dramsys.tSocket);
+
+        const std::vector<uint8_t> data(64, 0x5A);
+        constexpr uint64_t rank1Offset = 1ULL << 33;
+        initiator.appendTestTransaction({sc_time(0, SC_NS), Command::Write, 0, data});
+        initiator.appendTestTransaction(
+            {sc_time(200, SC_NS), Command::Write, rank1Offset, data});
+        // The idle gap crosses several same-bank refresh ticks on both ranks.
+        initiator.appendTestTransaction(
+            {sc_time(8, SC_US), Command::Read, rank1Offset, data});
+        initiator.appendTestTransaction({sc_time(10, SC_US), Command::Read, 0, data});
+
+        const sc_time limit(20, SC_US);
+        sc_core::sc_start(limit);
+        EXPECT_LT(sc_core::sc_time_stamp(), limit);
+        expectNonzeroTotalEnergy(dramsys);
+    }
+
+    sqlite3* db = nullptr;
+    ASSERT_EQ(sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+    auto readRanks = [&](const char* query)
+    {
+        std::vector<int> ranks;
+        sqlite3_stmt* statement = nullptr;
+        EXPECT_EQ(sqlite3_prepare_v2(db, query, -1, &statement, nullptr), SQLITE_OK);
+        while (sqlite3_step(statement) == SQLITE_ROW)
+            ranks.push_back(sqlite3_column_int(statement, 0));
+        sqlite3_finalize(statement);
+        std::sort(ranks.begin(), ranks.end());
+        return ranks;
+    };
+    const std::vector<int> activatedRanks = readRanks(
+        "SELECT DISTINCT s.rank FROM commands c "
+        "JOIN command_strobes s ON s.command_id = c.id WHERE c.name = 'ACT'");
+    const std::vector<int> refreshedRanks = readRanks(
+        "SELECT DISTINCT s.rank FROM commands c "
+        "JOIN command_strobes s ON s.command_id = c.id "
+        "WHERE c.name IN ('REFSB', 'REFAB', 'RFMSB', 'RFMAB')");
+    sqlite3_close(db);
+    std::filesystem::remove(databasePath);
+
+    EXPECT_EQ(activatedRanks, (std::vector<int>{0, 1}));
+    EXPECT_EQ(refreshedRanks, (std::vector<int>{0, 1}));
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)

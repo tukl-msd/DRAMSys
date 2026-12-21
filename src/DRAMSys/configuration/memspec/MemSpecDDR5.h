@@ -1,4 +1,4 @@
-// Minimal DDR5 memory spec: one rank per channel, all-bank and same-bank refresh, refresh management, and power-down.
+// Minimal DDR5 memory spec: all-bank and same-bank refresh, refresh management, and power-down.
 
 #ifndef MEMSPECDDR5_H
 #define MEMSPECDDR5_H
