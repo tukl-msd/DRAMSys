@@ -24,9 +24,11 @@ private:
 
     sc_core::sc_time tBURST;
     sc_core::sc_time tRDWR;
+    sc_core::sc_time tRDWR_R;
     sc_core::sc_time tWRRD_S;
     sc_core::sc_time tWRRD_L;
     sc_core::sc_time tWRRD_M;
+    sc_core::sc_time tWRRD_R;
     sc_core::sc_time tRDAACT;
     sc_core::sc_time tWRPRE;
     sc_core::sc_time tWRAACT;

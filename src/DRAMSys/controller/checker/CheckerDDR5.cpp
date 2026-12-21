@@ -86,9 +86,11 @@ CheckerDDR5::CheckerDDR5(const MemSpecDDR5& memSpec, const McConfig& config) :
               static_cast<double>(memSpec.dataRate)) *
              memSpec.tCK;
     tRDWR = ((((memSpec.tRL + tBURST) + memSpec.tCK) - memSpec.tWL) + memSpec.tWPRE);
+    tRDWR_R = ((((memSpec.tRL + tBURST) + memSpec.tRTRS) - memSpec.tWL) + memSpec.tWPRE);
     tWRRD_S = ((memSpec.tWL + tBURST) + memSpec.tWTR_S);
     tWRRD_L = ((memSpec.tWL + tBURST) + memSpec.tWTR_L);
     tWRRD_M = ((memSpec.tWL + tBURST) + memSpec.tWTR_M);
+    tWRRD_R = ((((memSpec.tWL + tBURST) + memSpec.tRTRS) - memSpec.tRL) + memSpec.tRPRE);
     tRDAACT = (memSpec.tRTP + memSpec.tRP);
     tWRPRE = ((memSpec.tWL + tBURST) + memSpec.tWR);
     tWRAACT = (tWRPRE + memSpec.tRP);
@@ -216,6 +218,16 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
             earliest = std::max(earliest, currentTime + delay);
         }
     };
+    auto constrainOtherRanks = [&](Command next, const sc_time& delay)
+    {
+        for (std::size_t otherRank = 0; otherRank < memSpec.ranksPerChannel; ++otherRank)
+        {
+            if (otherRank == rankRelative)
+                continue;
+            sc_time& earliest = nextCommandByRank[next][Rank(rankOffset + otherRank)];
+            earliest = std::max(earliest, currentTime + delay);
+        }
+    };
     auto constrainAllBanks = [&](Command next, const sc_time& delay)
     {
         for (std::size_t bankID = 0; bankID < memSpec.banksPerRank; ++bankID)
@@ -245,6 +257,8 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainRank(Command::PREAB, memSpec.tRTP);
         constrainRank(Command::RD, memSpec.tCCD_S);
         constrainRank(Command::RDA, memSpec.tCCD_S);
+        constrainOtherRanks(Command::RD, tBURST + memSpec.tRTRS);
+        constrainOtherRanks(Command::RDA, tBURST + memSpec.tRTRS);
         constrainRank(Command::PDEA, tRDPDEN);
         constrainRank(Command::PDEP, tRDPDEN);
         constrainRank(Command::SREFEN, tRDPDEN);
@@ -253,6 +267,7 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
             constrainBank(next, tRDWR);
             constrainBankGroup(next, tRDWR);
             constrainRank(next, tRDWR);
+            constrainOtherRanks(next, tRDWR_R);
         }
         break;
 
@@ -266,8 +281,11 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainSameBankGroup(Command::RFMSB, tRDAACT);
         constrainRank(Command::RD, memSpec.tCCD_S);
         constrainRank(Command::RDA, memSpec.tCCD_S);
+        constrainOtherRanks(Command::RD, tBURST + memSpec.tRTRS);
+        constrainOtherRanks(Command::RDA, tBURST + memSpec.tRTRS);
         constrainRank(Command::PREAB, memSpec.tRTP);
         constrainRank(Command::REFAB, tRDAACT);
+        constrainRank(Command::RFMAB, tRDAACT);
         constrainRank(Command::PDEA, tRDPDEN);
         constrainRank(Command::PDEP, tRDPDEN);
         constrainRank(Command::SREFEN, std::max(tRDPDEN, tRDAACT));
@@ -275,6 +293,7 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         {
             constrainBankGroup(next, tRDWR);
             constrainRank(next, tRDWR);
+            constrainOtherRanks(next, tRDWR_R);
         }
         break;
 
@@ -288,20 +307,25 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainBank(Command::MWRA, memSpec.tCCD_L_WR);
         constrainBank(Command::RD, tWRRD_L);
         constrainBank(Command::RDA, std::max(tWRRD_L, tWRPRE - memSpec.tRTP));
-        constrainBankGroup(Command::WR, memSpec.tCCD_L_WR2);
-        constrainBankGroup(Command::WRA, memSpec.tCCD_L_WR2);
-        constrainBankGroup(Command::MWR, memSpec.tCCD_L_WR);
-        constrainBankGroup(Command::MWRA, memSpec.tCCD_L_WR);
+        constrainOtherBanksInBankGroup(Command::WR, memSpec.tCCD_M_WR);
+        constrainOtherBanksInBankGroup(Command::WRA, memSpec.tCCD_M_WR);
+        constrainOtherBanksInBankGroup(Command::MWR, memSpec.tCCD_M_WR);
+        constrainOtherBanksInBankGroup(Command::MWRA, memSpec.tCCD_M_WR);
         constrainOtherBanksInBankGroup(Command::RD, tWRRD_M);
         constrainOtherBanksInBankGroup(Command::RDA, tWRRD_M);
         constrainRank(Command::PREAB, tWRPRE);
         constrainRank(Command::RD, tWRRD_S);
         constrainRank(Command::RDA, tWRRD_S);
+        constrainOtherRanks(Command::RD, tWRRD_R);
+        constrainOtherRanks(Command::RDA, tWRRD_R);
         constrainRank(Command::PDEA, tWRPDEN);
         constrainRank(Command::PDEP, tWRPDEN);
         constrainRank(Command::SREFEN, tWRPDEN);
         for (const Command next : kWriteCommands)
+        {
             constrainRank(next, memSpec.tCCD_S_WR);
+            constrainOtherRanks(next, tBURST + memSpec.tRTRS);
+        }
         break;
     }
 
@@ -311,23 +335,33 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainBank(Command::ACT, tWRAACT);
         constrainSameBankGroup(Command::REFSB, tWRAACT);
         constrainSameBankGroup(Command::RFMSB, tWRAACT);
-        constrainBankGroup(Command::WR, memSpec.tCCD_L_WR2);
-        constrainBankGroup(Command::WRA, memSpec.tCCD_L_WR2);
-        constrainBankGroup(Command::MWR, memSpec.tCCD_L_WR);
-        constrainBankGroup(Command::MWRA, memSpec.tCCD_L_WR);
+        constrainBank(Command::WR, memSpec.tCCD_L_WR2);
+        constrainBank(Command::WRA, memSpec.tCCD_L_WR2);
+        constrainBank(Command::MWR, memSpec.tCCD_L_WR);
+        constrainBank(Command::MWRA, memSpec.tCCD_L_WR);
+        constrainOtherBanksInBankGroup(Command::WR, memSpec.tCCD_M_WR);
+        constrainOtherBanksInBankGroup(Command::WRA, memSpec.tCCD_M_WR);
+        constrainOtherBanksInBankGroup(Command::MWR, memSpec.tCCD_M_WR);
+        constrainOtherBanksInBankGroup(Command::MWRA, memSpec.tCCD_M_WR);
         constrainBank(Command::RD, tWRRD_L);
-        constrainBank(Command::RDA, tWRRD_L);
+        constrainBank(Command::RDA, std::max(tWRRD_L, tWRPRE - memSpec.tRTP));
         constrainOtherBanksInBankGroup(Command::RD, tWRRD_M);
         constrainOtherBanksInBankGroup(Command::RDA, tWRRD_M);
         constrainRank(Command::PREAB, tWRPRE);
         constrainRank(Command::REFAB, tWRAACT);
+        constrainRank(Command::RFMAB, tWRAACT);
         constrainRank(Command::RD, tWRRD_S);
         constrainRank(Command::RDA, tWRRD_S);
+        constrainOtherRanks(Command::RD, tWRRD_R);
+        constrainOtherRanks(Command::RDA, tWRRD_R);
         constrainRank(Command::PDEA, tWRAPDEN);
         constrainRank(Command::PDEP, tWRAPDEN);
         constrainRank(Command::SREFEN, std::max(tWRAPDEN, tWRAACT));
         for (const Command next : kWriteCommands)
+        {
             constrainRank(next, memSpec.tCCD_S_WR);
+            constrainOtherRanks(next, tBURST + memSpec.tRTRS);
+        }
         break;
     }
 
@@ -345,6 +379,7 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainRank(Command::PREAB, memSpec.tRAS);
         constrainRank(Command::ACT, memSpec.tRRD_S);
         constrainRank(Command::REFAB, memSpec.tRC);
+        constrainRank(Command::RFMAB, memSpec.tRC);
         constrainRank(Command::PDEA, memSpec.tACTPDEN);
         constrainRank(Command::PDEP, memSpec.tACTPDEN);
         constrainRank(Command::SREFEN, memSpec.tRC);
@@ -366,6 +401,10 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainSameBankGroup(Command::REFSB, memSpec.tRP);
         constrainSameBankGroup(Command::RFMSB, memSpec.tRP);
         constrainRank(Command::REFAB, memSpec.tRP);
+        constrainRank(Command::RFMAB, memSpec.tRP);
+        constrainRank(Command::PREPB, memSpec.tPPD);
+        constrainRank(Command::PRESB, memSpec.tPPD);
+        constrainRank(Command::PREAB, memSpec.tPPD);
         constrainRank(Command::PDEA, memSpec.tPRPDEN);
         constrainRank(Command::PDEP, memSpec.tPRPDEN);
         constrainRank(Command::SREFEN, memSpec.tRP);
@@ -376,6 +415,10 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainSameBankGroup(Command::REFSB, memSpec.tRP);
         constrainSameBankGroup(Command::RFMSB, memSpec.tRP);
         constrainRank(Command::REFAB, memSpec.tRP);
+        constrainRank(Command::RFMAB, memSpec.tRP);
+        constrainRank(Command::PREPB, memSpec.tPPD);
+        constrainRank(Command::PRESB, memSpec.tPPD);
+        constrainRank(Command::PREAB, memSpec.tPPD);
         constrainRank(Command::PDEA, memSpec.tPRPDEN);
         constrainRank(Command::PDEP, memSpec.tPRPDEN);
         constrainRank(Command::SREFEN, memSpec.tRP);
@@ -386,6 +429,10 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainAllBanks(Command::REFSB, memSpec.tRP);
         constrainAllBanks(Command::RFMSB, memSpec.tRP);
         constrainRank(Command::REFAB, memSpec.tRP);
+        constrainRank(Command::RFMAB, memSpec.tRP);
+        constrainRank(Command::PREPB, memSpec.tPPD);
+        constrainRank(Command::PRESB, memSpec.tPPD);
+        constrainRank(Command::PREAB, memSpec.tPPD);
         constrainRank(Command::PDEA, memSpec.tPRPDEN);
         constrainRank(Command::PDEP, memSpec.tPRPDEN);
         constrainRank(Command::SREFEN, memSpec.tRP);
@@ -408,6 +455,7 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
     case Command::RFMAB:
         constrainRank(Command::ACT, memSpec.tRFC);
         constrainRank(Command::PREPB, memSpec.tRFC);
+        constrainRank(Command::PRESB, memSpec.tRFC);
         constrainRank(Command::PREAB, memSpec.tRFC);
         constrainRank(Command::REFSB, memSpec.tRFC);
         constrainRank(Command::RFMSB, memSpec.tRFC);
@@ -428,14 +476,27 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
 
     case Command::PDXA:
     case Command::PDXP:
-    case Command::SREFEX:
         constrainAfterPowerDown(memSpec.tXP);
         break;
 
     case Command::SREFEN:
-        // Self-refresh entry starts an internal refresh. The memory spec has no
-        // self-refresh exit timing, so use the all-bank refresh time as the minimum stay.
-        constrainRank(Command::SREFEX, memSpec.tRFC);
+        constrainRank(Command::SREFEX, memSpec.tCSL);
+        break;
+
+    case Command::SREFEX:
+        constrainRank(Command::ACT, memSpec.tXS);
+        constrainRank(Command::PREPB, memSpec.tXS);
+        constrainRank(Command::PRESB, memSpec.tXS);
+        constrainRank(Command::PREAB, memSpec.tXS);
+        constrainRank(Command::REFSB, memSpec.tXS);
+        constrainRank(Command::RFMSB, memSpec.tXS);
+        constrainRank(Command::REFAB, memSpec.tXS);
+        constrainRank(Command::RFMAB, memSpec.tXS);
+        constrainRank(Command::PDEA, memSpec.tXS);
+        constrainRank(Command::PDEP, memSpec.tXS);
+        constrainRank(Command::SREFEN, memSpec.tXS);
+        for (const Command next : kReadWriteCommands)
+            constrainRank(next, memSpec.tXS_DLL);
         break;
 
     default:

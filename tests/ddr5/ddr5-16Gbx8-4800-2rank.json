@@ -104,7 +104,9 @@
             "XP": 18,
             "ACTPDEN": 2,
             "PRPDEN": 2,
-            "REFPDEN": 2
+            "REFPDEN": 2,
+            "CSL": 24,
+            "DLLK": 1536
         },
         "bankwisespec": {
             "factRho": 1.0

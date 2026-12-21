@@ -27,8 +27,12 @@ public:
     const sc_core::sc_time tWL;
     const sc_core::sc_time tWPRE;
     const sc_core::sc_time tWR;
+    const sc_core::sc_time tPPD;
     const sc_core::sc_time tRFC;
     const sc_core::sc_time tRFCsb;
+    const sc_core::sc_time tCSL;
+    const sc_core::sc_time tXS;
+    const sc_core::sc_time tXS_DLL;
     const sc_core::sc_time tREFI;
     const sc_core::sc_time tREFISB;
     const sc_core::sc_time tREFSBRD;

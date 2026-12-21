@@ -134,9 +134,15 @@ endif()
 if (DRAMSYS_INSTALL)
     set(DRAMUTILS_INSTALL ON)
 endif()
+# DDR5 self-refresh entry and exit need tCSL and tDLLK from the memory spec.
+set(DRAMUTILS_DDR5_TIMING_PATCH
+    "${CMAKE_CURRENT_LIST_DIR}/cmake/patches/ApplyDramutilsDdr5Timing.cmake")
 FetchContent_Declare(
     DRAMUtils
     URL "https://github.com/tukl-msd/DRAMUtils/archive/refs/tags/v1.16.0.tar.gz"
+    PATCH_COMMAND ${CMAKE_COMMAND}
+        -DDRAMUTILS_SOURCE_DIR=<SOURCE_DIR>
+        -P "${DRAMUTILS_DDR5_TIMING_PATCH}"
     OVERRIDE_FIND_PACKAGE
 )
 FetchContent_MakeAvailable(DRAMUtils)

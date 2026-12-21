@@ -34,10 +34,14 @@ MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
     tWL(tCK * memSpec.memtimingspec.WL),
     tWPRE(tCK * memSpec.memtimingspec.WPRE),
     tWR(tCK * memSpec.memtimingspec.WR),
+    tPPD(tCK * memSpec.memtimingspec.PPD),
     tRFC((memSpec.memarchitecturespec.RefMode == RefModeTypeDDR5::REF_MODE_2) ?
         (tCK * memSpec.memtimingspec.RFC2_slr)
              : (tCK * memSpec.memtimingspec.RFC1_slr)),
     tRFCsb(tCK * memSpec.memtimingspec.RFCsb_slr),
+    tCSL(tCK * memSpec.memtimingspec.CSL),
+    tXS(tCK * memSpec.memtimingspec.RFC1_slr),
+    tXS_DLL(tCK * memSpec.memtimingspec.DLLK),
     tREFI((memSpec.memarchitecturespec.RefMode == RefModeTypeDDR5::REF_MODE_2) ?
         (tCK * memSpec.memtimingspec.REFI2)
               : (tCK * memSpec.memtimingspec.REFI1)),
