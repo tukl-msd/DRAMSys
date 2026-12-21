@@ -9,6 +9,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <queue>
 #include <vector>
 
@@ -21,6 +22,7 @@ public:
     CheckerDDR5(const MemSpecDDR5& memSpec, const McConfig& config);
     [[nodiscard]] sc_core::sc_time timeToSatisfyConstraints(Command command, const tlm::tlm_generic_payload& payload, int controllerID) const override;
     void insert(Command command, const tlm::tlm_generic_payload& payload, int controllerID) override;
+    [[nodiscard]] sc_core::sc_time getDataBufferDelay(Command command) const;
 
 private:
     static constexpr std::size_t kMpcTargetCount = 3;
@@ -60,6 +62,25 @@ private:
 
     RankVector<std::queue<sc_core::sc_time>> last4ActivatesOnRank;
     std::vector<sc_core::sc_time> nextCommandOnBus;
+    std::vector<sc_core::sc_time> nextQcaCommandOnBus;
+
+    struct ModuleActivity
+    {
+        sc_core::sc_time start;
+        sc_core::sc_time end;
+        uint64_t dies;
+        std::size_t channel;
+        std::size_t dimm;
+        bool refresh;
+    };
+    std::vector<ModuleActivity> moduleActivities;
+
+    [[nodiscard]] sc_core::sc_time
+    applyModuleDieLimits(Command command,
+                         std::size_t dimmRelative,
+                         int controllerID,
+                         sc_core::sc_time earliestHost,
+                         sc_core::sc_time rcdDelay) const;
 };
 
 } // namespace DRAMSys

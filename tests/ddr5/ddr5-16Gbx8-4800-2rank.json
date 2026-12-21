@@ -19,6 +19,13 @@
             "width": 8,
             "RefMode": 1,
             "cmdMode": 0,
+            "dimmType": "UDIMM",
+            "nbrOfDIMMsPerChannel": 1,
+            "RCD_CAMode": "DDR",
+            "maxWriteDiesPerChannel": 0,
+            "maxRefreshDiesPerChannel": 0,
+            "maxWriteDiesPerDIMM": 0,
+            "maxRefreshDiesPerDIMM": 0,
             "RAAIMT": 40,
             "RAAMMT": 120,
             "RAADEC": 40
@@ -117,7 +124,10 @@
             "VrefCA_Delay": 34,
             "VrefCS_Delay": 34,
             "ZQCAL": 2400,
-            "ZQLAT": 72
+            "ZQLAT": 72,
+            "RCD_LatencyAdder": [0],
+            "DB_ReadLatency": 0,
+            "DB_WriteLatency": 0
         },
         "bankwisespec": {
             "factRho": 1.0

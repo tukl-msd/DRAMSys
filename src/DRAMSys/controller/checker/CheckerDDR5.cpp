@@ -19,6 +19,12 @@ const std::array<Command, 4> kWriteCommands = {
 const std::array<Command, 6> kReadWriteCommands = {
     Command::RD, Command::RDA, Command::WR, Command::MWR, Command::WRA, Command::MWRA};
 
+bool isWriteCommand(Command command)
+{
+    return std::any_of(kWriteCommands.begin(), kWriteCommands.end(),
+                       [&](Command write) { return write == command; });
+}
+
 enum class MpcTarget : std::size_t
 {
     AllBanksIdle = 0,
@@ -138,6 +144,130 @@ CheckerDDR5::CheckerDDR5(const MemSpecDDR5& memSpec, const McConfig& config) :
     tWRAPDEN = (((memSpec.tWL + tBURST) + memSpec.tWR) + memSpec.tCK);
 
     nextCommandOnBus = std::vector<sc_time>(memSpec.numberOfChannels, SC_ZERO_TIME);
+    nextQcaCommandOnBus = std::vector<sc_time>(
+        memSpec.numberOfChannels * memSpec.dimmsPerChannel, SC_ZERO_TIME);
+}
+
+sc_time CheckerDDR5::getDataBufferDelay(Command command) const
+{
+    return memSpec.getDataBufferDelay(command);
+}
+
+sc_time CheckerDDR5::applyModuleDieLimits(Command command,
+                                          std::size_t dimmRelative,
+                                          int controllerID,
+                                          sc_time earliestHost,
+                                          sc_time rcdDelay) const
+{
+    const bool refresh = command == Command::REFAB;
+    const bool write = isWriteCommand(command);
+    if (!refresh && !write)
+        return earliestHost;
+
+    const uint64_t channelLimit = refresh ? memSpec.maxRefreshDiesPerChannel
+                                          : memSpec.maxWriteDiesPerChannel;
+    const uint64_t dimmLimit = refresh ? memSpec.maxRefreshDiesPerDIMM
+                                       : memSpec.maxWriteDiesPerDIMM;
+    if (channelLimit == 0 && dimmLimit == 0)
+        return earliestHost;
+
+    const uint64_t dies = memSpec.devicesPerRank;
+    const sc_time activityStart = write ? memSpec.tWL : SC_ZERO_TIME;
+    const sc_time activityDuration = write ? tBURST : memSpec.tRFC;
+    const std::size_t channel = static_cast<std::size_t>(controllerID);
+
+    auto isRelevant = [&](const ModuleActivity& activity, bool byChannel, bool byDimm)
+    {
+        if (activity.refresh != refresh)
+            return false;
+        if (byChannel)
+            return activity.channel == channel;
+        if (byDimm)
+            return activity.dimm == dimmRelative;
+        return false;
+    };
+    auto hasConflict = [&](uint64_t limit,
+                           bool byChannel,
+                           bool byDimm,
+                           const sc_time& start,
+                           const sc_time& end)
+    {
+        if (limit == 0)
+            return false;
+        if (dies > limit)
+            return true;
+        std::vector<sc_time> times{start, end};
+        for (const ModuleActivity& activity : moduleActivities)
+        {
+            if (!isRelevant(activity, byChannel, byDimm))
+                continue;
+            if (activity.end <= start || activity.start >= end)
+                continue;
+            times.push_back(std::max(activity.start, start));
+            times.push_back(std::min(activity.end, end));
+        }
+        std::sort(times.begin(), times.end());
+        times.erase(std::unique(times.begin(), times.end()), times.end());
+        for (std::size_t i = 0; i + 1 < times.size(); ++i)
+        {
+            const sc_time& sample = times[i];
+            if (sample < start || sample >= end)
+                continue;
+            uint64_t activeDies = dies;
+            for (const ModuleActivity& activity : moduleActivities)
+            {
+                if (!isRelevant(activity, byChannel, byDimm))
+                    continue;
+                if (activity.start <= sample && sample < activity.end)
+                    activeDies += activity.dies;
+            }
+            if (activeDies > limit)
+                return true;
+        }
+        return false;
+    };
+    auto earliestConflictEnd = [&](bool byChannel,
+                                    bool byDimm,
+                                    const sc_time& start,
+                                    const sc_time& end)
+    {
+        bool found = false;
+        sc_time result = end;
+        for (const ModuleActivity& activity : moduleActivities)
+        {
+            if (!isRelevant(activity, byChannel, byDimm))
+                continue;
+            if (activity.end <= start || activity.start >= end)
+                continue;
+            if (!found || activity.end < result)
+            {
+                found = true;
+                result = activity.end;
+            }
+        }
+        return result;
+    };
+
+    sc_time candidateHost = earliestHost;
+    const std::size_t maxIterations = moduleActivities.size() + 2;
+    for (std::size_t iteration = 0; iteration < maxIterations; ++iteration)
+    {
+        const sc_time start = candidateHost + rcdDelay + activityStart;
+        const sc_time end = start + activityDuration;
+        const bool channelConflict = hasConflict(channelLimit, true, false, start, end);
+        const bool dimmConflict = hasConflict(dimmLimit, false, true, start, end);
+        if (!channelConflict && !dimmConflict)
+            break;
+        sc_time nextStart = start;
+        if (channelConflict)
+            nextStart = std::max(nextStart, earliestConflictEnd(true, false, start, end));
+        if (dimmConflict)
+            nextStart = std::max(nextStart, earliestConflictEnd(false, true, start, end));
+        if (nextStart <= start)
+            nextStart = start + memSpec.tCK;
+        candidateHost += nextStart - start;
+    }
+    return candidateHost;
 }
 
 sc_time CheckerDDR5::timeToSatisfyConstraints(Command command,
@@ -154,41 +284,46 @@ sc_time CheckerDDR5::timeToSatisfyConstraints(Command command,
     const auto bankGroup =
         static_cast<BankGroup>(controllerID * memSpec.bankGroupsPerChannel +
                                static_cast<std::size_t>(ControllerExtension::getBankGroup(payload)));
-    const auto rank = static_cast<Rank>(controllerID * memSpec.ranksPerChannel +
-                                        static_cast<std::size_t>(ControllerExtension::getRank(payload)));
+    const std::size_t rankRelative =
+        static_cast<std::size_t>(ControllerExtension::getRank(payload));
+    const auto rank = static_cast<Rank>(controllerID * memSpec.ranksPerChannel + rankRelative);
+    const std::size_t rankBase = rankRelative * memSpec.banksPerRank;
+    const std::size_t dimmRelative = rankRelative / memSpec.ranksPerDIMM;
+    const std::size_t dimmBusIndex =
+        static_cast<std::size_t>(controllerID) * memSpec.dimmsPerChannel + dimmRelative;
+    const sc_time rcdDelay = memSpec.tRCDLatency[dimmRelative];
 
-    const std::size_t rankBase =
-        static_cast<std::size_t>(ControllerExtension::getRank(payload)) * memSpec.banksPerRank;
-
-    sc_time earliestTimeToStart = sc_time_stamp();
+    sc_time earliestDramConstraint = SC_ZERO_TIME;
     if (command.isGroupCommand())
     {
         // Group commands target the same bank index in every bank group of their rank.
         for (std::size_t bankID = bankRelative % memSpec.banksPerGroup;
              bankID < memSpec.banksPerRank;
              bankID += memSpec.banksPerGroup)
-            earliestTimeToStart = std::max(
-                earliestTimeToStart,
+            earliestDramConstraint = std::max(
+                earliestDramConstraint,
                 nextCommandByBank[command][static_cast<Bank>(bankOffset + rankBase + bankID)]);
     }
     else
-        earliestTimeToStart = std::max(earliestTimeToStart, nextCommandByBank[command][bank]);
-    earliestTimeToStart = std::max(earliestTimeToStart, nextCommandByBankGroup[command][bankGroup]);
-    earliestTimeToStart = std::max(earliestTimeToStart, nextCommandByRank[command][rank]);
+        earliestDramConstraint =
+            std::max(earliestDramConstraint, nextCommandByBank[command][bank]);
+    earliestDramConstraint =
+        std::max(earliestDramConstraint, nextCommandByBankGroup[command][bankGroup]);
+    earliestDramConstraint = std::max(earliestDramConstraint, nextCommandByRank[command][rank]);
 
     if (command == Command::MRR)
     {
         const auto& mrrTargets =
             (command.getOpcode() == Command::kTrainingPatternModeRegister) ? nextTrainingMrr
                                                                            : nextNonTrainingMrr;
-        earliestTimeToStart = std::max(earliestTimeToStart, mrrTargets[rank]);
+        earliestDramConstraint = std::max(earliestDramConstraint, mrrTargets[rank]);
     }
     if (command == Command::MPC)
     {
         auto constrainFromTarget = [&](MpcTarget target)
         {
-            earliestTimeToStart = std::max(
-                earliestTimeToStart,
+            earliestDramConstraint = std::max(
+                earliestDramConstraint,
                 nextMpcByTarget[static_cast<std::size_t>(target)][rank]);
         };
         if (command.getOpcode() == Command::MPC_ZQCST)
@@ -199,9 +334,16 @@ sc_time CheckerDDR5::timeToSatisfyConstraints(Command command,
             constrainFromTarget(MpcTarget::AllBanksIdle);
     }
 
-    earliestTimeToStart = std::max(earliestTimeToStart, nextCommandOnBus[controllerID]);
+    earliestDramConstraint =
+        std::max(earliestDramConstraint, nextQcaCommandOnBus[dimmBusIndex]);
+    sc_time earliestTimeToStart =
+        std::max(sc_time_stamp(), nextCommandOnBus[static_cast<std::size_t>(controllerID)]);
+    if (earliestDramConstraint > rcdDelay)
+        earliestTimeToStart =
+            std::max(earliestTimeToStart, earliestDramConstraint - rcdDelay);
 
-    return earliestTimeToStart;
+    return applyModuleDieLimits(
+        command, dimmRelative, controllerID, earliestTimeToStart, rcdDelay);
 }
 
 void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, int controllerID)
@@ -220,6 +362,9 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
     const std::size_t rankRelative = static_cast<std::size_t>(ControllerExtension::getRank(payload));
     const auto rankAbsolute = static_cast<Rank>(rankOffset + rankRelative);
     const std::size_t rankBase = rankRelative * memSpec.banksPerRank;
+    const std::size_t dimmRelative = rankRelative / memSpec.ranksPerDIMM;
+    const std::size_t dimmBusIndex =
+        static_cast<std::size_t>(controllerID) * memSpec.dimmsPerChannel + dimmRelative;
 
     auto allBanksIdle = [&]()
     {
@@ -246,7 +391,8 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
                           " (relative bank number: " + std::to_string(bankRelative) + ")" +
                           " command is " + command.toString());
 
-    const sc_time& currentTime = sc_time_stamp();
+    const sc_time hostTime = sc_time_stamp();
+    const sc_time currentTime = hostTime + memSpec.tRCDLatency[dimmRelative];
 
     auto constrainBank = [&](Command next, const sc_time& delay)
     {
@@ -709,8 +855,36 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         return;
     }
 
-    nextCommandOnBus[controllerID] =
-        std::max(nextCommandOnBus[controllerID], currentTime + memSpec.getCommandLength(command));
+    moduleActivities.erase(
+        std::remove_if(moduleActivities.begin(),
+                       moduleActivities.end(),
+                       [&](const ModuleActivity& activity)
+                       { return activity.end <= currentTime; }),
+        moduleActivities.end());
+    const sc_time commandLength = memSpec.getCommandLength(command);
+    if (isWriteCommand(command))
+    {
+        moduleActivities.push_back({currentTime + memSpec.tWL,
+                                    currentTime + memSpec.tWL + tBURST,
+                                    memSpec.devicesPerRank,
+                                    static_cast<std::size_t>(controllerID),
+                                    dimmRelative,
+                                    false});
+    }
+    else if (command == Command::REFAB)
+    {
+        moduleActivities.push_back({currentTime,
+                                    currentTime + memSpec.tRFC,
+                                    memSpec.devicesPerRank,
+                                    static_cast<std::size_t>(controllerID),
+                                    dimmRelative,
+                                    true});
+    }
+    nextCommandOnBus[static_cast<std::size_t>(controllerID)] =
+        std::max(nextCommandOnBus[static_cast<std::size_t>(controllerID)],
+                 hostTime + commandLength);
+    nextQcaCommandOnBus[dimmBusIndex] =
+        std::max(nextQcaCommandOnBus[dimmBusIndex], currentTime + commandLength);
 }
 
 } // namespace DRAMSys

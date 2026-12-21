@@ -1,4 +1,4 @@
-# Adds the DDR5 self-refresh and mode-register/MPC timing fields to the fetched DRAMUtils header.
+# Adds the DDR5 self-refresh, mode-register/MPC, RCD, and DIMM fields to the fetched DRAMUtils header.
 
 if(NOT DEFINED DRAMUTILS_SOURCE_DIR)
     message(FATAL_ERROR "DRAMUTILS_SOURCE_DIR is not set")
@@ -31,7 +31,7 @@ if(has_mode_fields EQUAL -1)
         content "${content}")
 endif()
 
-string(FIND "${content}" "    uint64_t ZQLAT;\n};" field_pos)
+string(FIND "${content}" "uint64_t ZQLAT;" field_pos)
 if(field_pos EQUAL -1)
     message(FATAL_ERROR "Failed to patch ${header}")
 endif()
@@ -189,6 +189,38 @@ endif()
 string(FIND "${content}" "inline void to_json(json_t& nlohmann_json_j, const MemTimingSpecTypeDDR5& nlohmann_json_t)" json_pos)
 if(json_pos EQUAL -1)
     message(FATAL_ERROR "Failed to split the MemTimingSpecTypeDDR5 JSON fields in ${header}")
+endif()
+
+string(FIND "${content}" "uint64_t DB_ReadLatency;" has_rcd_dimm_fields)
+if(has_rcd_dimm_fields EQUAL -1)
+    string(FIND "${content}" "#include <vector>" has_vector_include)
+    if(has_vector_include EQUAL -1)
+        string(REPLACE
+            "#include <string_view>"
+            "#include <string_view>\n#include <vector>"
+            content "${content}")
+    endif()
+    string(REPLACE
+        "    uint64_t RAADEC;\n};"
+        "    uint64_t RAADEC;\n    std::string dimmType;\n    uint64_t nbrOfDIMMsPerChannel;\n    std::string RCD_CAMode;\n    uint64_t maxWriteDiesPerChannel;\n    uint64_t maxRefreshDiesPerChannel;\n    uint64_t maxWriteDiesPerDIMM;\n    uint64_t maxRefreshDiesPerDIMM;\n};"
+        content "${content}")
+    string(REPLACE
+        "                            RAADEC)"
+        "                            RAADEC,\n                            dimmType,\n                            nbrOfDIMMsPerChannel,\n                            RCD_CAMode,\n                            maxWriteDiesPerChannel,\n                            maxRefreshDiesPerChannel,\n                            maxWriteDiesPerDIMM,\n                            maxRefreshDiesPerDIMM)"
+        content "${content}")
+    string(REPLACE
+        "    uint64_t ZQLAT;\n};"
+        "    uint64_t ZQLAT;\n    std::vector<uint64_t> RCD_LatencyAdder;\n    uint64_t DB_ReadLatency;\n    uint64_t DB_WriteLatency;\n};"
+        content "${content}")
+    string(REPLACE
+        "                            ZQLAT))"
+        "                            ZQLAT,\n                            RCD_LatencyAdder,\n                            DB_ReadLatency,\n                            DB_WriteLatency))"
+        content "${content}")
+endif()
+
+string(FIND "${content}" "uint64_t DB_ReadLatency;" rcd_dimm_field_pos)
+if(rcd_dimm_field_pos EQUAL -1)
+    message(FATAL_ERROR "Failed to add RCD/DIMM fields to ${header}")
 endif()
 
 file(WRITE "${header}" "${content}")

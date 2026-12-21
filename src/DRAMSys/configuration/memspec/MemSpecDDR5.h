@@ -7,7 +7,10 @@
 
 #include <DRAMUtils/memspec/standards/MemSpecDDR5.h>
 
+#include <cstdint>
+#include <string>
 #include <systemc>
+#include <vector>
 
 namespace DRAMSys
 {
@@ -16,6 +19,19 @@ class MemSpecDDR5 final : public MemSpec
 {
 public:
     explicit MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec);
+
+    enum class DimmType : uint8_t
+    {
+        UDIMM,
+        RDIMM,
+        LRDIMM
+    };
+    enum class RcdCaMode : uint8_t
+    {
+        DDR,
+        SDR1,
+        SDR2
+    };
 
     const sc_core::sc_time tRAS;
     const sc_core::sc_time tRC;
@@ -68,6 +84,18 @@ public:
     const sc_core::sc_time tZQCAL;
     const sc_core::sc_time tZQLAT;
 
+    const uint64_t dimmsPerChannel;
+    const uint64_t ranksPerDIMM;
+    const DimmType dimmType;
+    const RcdCaMode rcdCaMode;
+    const std::vector<sc_core::sc_time> tRCDLatency;
+    const sc_core::sc_time tDBReadLatency;
+    const sc_core::sc_time tDBWriteLatency;
+    const uint64_t maxWriteDiesPerChannel;
+    const uint64_t maxRefreshDiesPerChannel;
+    const uint64_t maxWriteDiesPerDIMM;
+    const uint64_t maxRefreshDiesPerDIMM;
+
     void print() const override;
 
     [[nodiscard]] sc_core::sc_time getRefreshIntervalAB() const override;
@@ -83,6 +111,7 @@ public:
                             const tlm::tlm_generic_payload& payload) const override;
 
     [[nodiscard]] bool requiresMaskedWrite(const tlm::tlm_generic_payload& payload) const override;
+    [[nodiscard]] sc_core::sc_time getDataBufferDelay(Command command) const;
 
 private:
     unsigned raaimt;

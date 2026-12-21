@@ -271,6 +271,131 @@ TEST(DDR5MemSpec, TwoRanksPerChannel)
     EXPECT_EQ(memSpec.getSimMemSizeInBytes(), 17179869184ULL);
 }
 
+TEST(DDR5MemSpec, RcdDimmFieldsAndDefaults)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+
+    EXPECT_EQ(static_cast<int>(memSpec.dimmType),
+              static_cast<int>(DRAMSys::MemSpecDDR5::DimmType::UDIMM));
+    EXPECT_EQ(static_cast<int>(memSpec.rcdCaMode),
+              static_cast<int>(DRAMSys::MemSpecDDR5::RcdCaMode::DDR));
+    EXPECT_EQ(memSpec.dimmsPerChannel, 1U);
+    EXPECT_EQ(memSpec.ranksPerDIMM, 1U);
+    ASSERT_EQ(memSpec.tRCDLatency.size(), 1U);
+    EXPECT_EQ(memSpec.tRCDLatency[0], SC_ZERO_TIME);
+    EXPECT_EQ(memSpec.tDBReadLatency, SC_ZERO_TIME);
+    EXPECT_EQ(memSpec.tDBWriteLatency, SC_ZERO_TIME);
+    EXPECT_EQ(memSpec.maxWriteDiesPerChannel, 0U);
+    EXPECT_EQ(memSpec.maxRefreshDiesPerChannel, 0U);
+    EXPECT_EQ(memSpec.maxWriteDiesPerDIMM, 0U);
+    EXPECT_EQ(memSpec.maxRefreshDiesPerDIMM, 0U);
+    EXPECT_EQ(memSpec.getDataBufferDelay(DRAMSys::Command::RD), SC_ZERO_TIME);
+    EXPECT_EQ(memSpec.getDataBufferDelay(DRAMSys::Command::WR), SC_ZERO_TIME);
+
+    auto twoRankVariant = parseDDR5MemSpec(kTwoRankMemSpecPath);
+    ASSERT_TRUE(twoRankVariant.has_value());
+    const auto& twoRankRaw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(twoRankVariant->getVariant());
+    DRAMSys::MemSpecDDR5 twoRankSpec(twoRankRaw);
+    EXPECT_EQ(twoRankSpec.ranksPerDIMM, 2U);
+    EXPECT_EQ(twoRankSpec.maxWriteDiesPerChannel, 5U);
+    EXPECT_EQ(twoRankSpec.maxRefreshDiesPerChannel, 5U);
+    EXPECT_EQ(twoRankSpec.maxWriteDiesPerDIMM, 10U);
+    EXPECT_EQ(twoRankSpec.maxRefreshDiesPerDIMM, 10U);
+}
+
+TEST(DDR5MemSpec, RcdDimmOverridesAndLrdimmDataBuffer)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+
+    auto rdimm = raw;
+    rdimm.memarchitecturespec.nbrOfRanks = 4;
+    rdimm.memarchitecturespec.nbrOfDIMMRanks = 2;
+    rdimm.memarchitecturespec.nbrOfDIMMsPerChannel = 2;
+    rdimm.memarchitecturespec.nbrOfPhysicalRanks = 4;
+    rdimm.memarchitecturespec.nbrOfLogicalRanks = 4;
+    rdimm.memarchitecturespec.dimmType = "RDIMM";
+    rdimm.memarchitecturespec.RCD_CAMode = "SDR1";
+    rdimm.memarchitecturespec.maxWriteDiesPerChannel = 6;
+    rdimm.memarchitecturespec.maxRefreshDiesPerChannel = 7;
+    rdimm.memarchitecturespec.maxWriteDiesPerDIMM = 9;
+    rdimm.memarchitecturespec.maxRefreshDiesPerDIMM = 12;
+    rdimm.memtimingspec.RCD_LatencyAdder = {1, 3};
+    DRAMSys::MemSpecDDR5 rdimmSpec(rdimm);
+
+    EXPECT_EQ(static_cast<int>(rdimmSpec.dimmType),
+              static_cast<int>(DRAMSys::MemSpecDDR5::DimmType::RDIMM));
+    EXPECT_EQ(static_cast<int>(rdimmSpec.rcdCaMode),
+              static_cast<int>(DRAMSys::MemSpecDDR5::RcdCaMode::SDR1));
+    EXPECT_EQ(rdimmSpec.dimmsPerChannel, 2U);
+    EXPECT_EQ(rdimmSpec.ranksPerDIMM, 2U);
+    ASSERT_EQ(rdimmSpec.tRCDLatency.size(), 2U);
+    EXPECT_EQ(rdimmSpec.tRCDLatency[0], rdimmSpec.tCK * 1.0);
+    EXPECT_EQ(rdimmSpec.tRCDLatency[1], rdimmSpec.tCK * 3.0);
+    EXPECT_EQ(rdimmSpec.tDBReadLatency, SC_ZERO_TIME);
+    EXPECT_EQ(rdimmSpec.tDBWriteLatency, SC_ZERO_TIME);
+    EXPECT_EQ(rdimmSpec.maxWriteDiesPerChannel, 6U);
+    EXPECT_EQ(rdimmSpec.maxRefreshDiesPerChannel, 7U);
+    EXPECT_EQ(rdimmSpec.maxWriteDiesPerDIMM, 9U);
+    EXPECT_EQ(rdimmSpec.maxRefreshDiesPerDIMM, 12U);
+
+    auto lrdimm = raw;
+    lrdimm.memarchitecturespec.nbrOfRanks = 2;
+    lrdimm.memarchitecturespec.nbrOfDIMMRanks = 2;
+    lrdimm.memarchitecturespec.nbrOfDIMMsPerChannel = 1;
+    lrdimm.memarchitecturespec.nbrOfPhysicalRanks = 2;
+    lrdimm.memarchitecturespec.nbrOfLogicalRanks = 2;
+    lrdimm.memarchitecturespec.dimmType = "LRDIMM";
+    lrdimm.memarchitecturespec.RCD_CAMode = "SDR2";
+    lrdimm.memtimingspec.RCD_LatencyAdder = {2};
+    lrdimm.memtimingspec.DB_ReadLatency = 4;
+    lrdimm.memtimingspec.DB_WriteLatency = 1;
+    DRAMSys::MemSpecDDR5 lrdimmSpec(lrdimm);
+
+    EXPECT_EQ(static_cast<int>(lrdimmSpec.dimmType),
+              static_cast<int>(DRAMSys::MemSpecDDR5::DimmType::LRDIMM));
+    EXPECT_EQ(static_cast<int>(lrdimmSpec.rcdCaMode),
+              static_cast<int>(DRAMSys::MemSpecDDR5::RcdCaMode::SDR2));
+    ASSERT_EQ(lrdimmSpec.tRCDLatency.size(), 1U);
+    EXPECT_EQ(lrdimmSpec.tRCDLatency[0], lrdimmSpec.tCK * 2.0);
+    EXPECT_EQ(lrdimmSpec.tDBReadLatency, lrdimmSpec.tCK * 4.0);
+    EXPECT_EQ(lrdimmSpec.tDBWriteLatency, lrdimmSpec.tCK * 1.0);
+    EXPECT_EQ(lrdimmSpec.getDataBufferDelay(DRAMSys::Command::RD),
+              lrdimmSpec.tDBReadLatency);
+    EXPECT_EQ(lrdimmSpec.getDataBufferDelay(DRAMSys::Command::RDA),
+              lrdimmSpec.tDBReadLatency);
+    EXPECT_EQ(lrdimmSpec.getDataBufferDelay(DRAMSys::Command::MRR),
+              lrdimmSpec.tDBReadLatency);
+    EXPECT_EQ(lrdimmSpec.getDataBufferDelay(DRAMSys::Command::WR),
+              lrdimmSpec.tDBWriteLatency);
+    EXPECT_EQ(lrdimmSpec.getDataBufferDelay(DRAMSys::Command::MWR),
+              lrdimmSpec.tDBWriteLatency);
+    EXPECT_EQ(lrdimmSpec.getDataBufferDelay(DRAMSys::Command::WRA),
+              lrdimmSpec.tDBWriteLatency);
+    EXPECT_EQ(lrdimmSpec.getDataBufferDelay(DRAMSys::Command::MWRA),
+              lrdimmSpec.tDBWriteLatency);
+    EXPECT_EQ(lrdimmSpec.getDataBufferDelay(DRAMSys::Command::ACT), SC_ZERO_TIME);
+
+    tlm::tlm_generic_payload payload;
+    const auto readStrobe =
+        lrdimmSpec.getIntervalOnDataStrobe(DRAMSys::Command::RD, payload);
+    EXPECT_EQ(readStrobe.start, lrdimmSpec.tRL + lrdimmSpec.tDBReadLatency);
+    EXPECT_EQ(readStrobe.end,
+              lrdimmSpec.tRL + lrdimmSpec.tCK * 8.0 + lrdimmSpec.tDBReadLatency);
+    const auto writeStrobe =
+        lrdimmSpec.getIntervalOnDataStrobe(DRAMSys::Command::WR, payload);
+    EXPECT_EQ(writeStrobe.start, lrdimmSpec.tWL + lrdimmSpec.tDBWriteLatency);
+    EXPECT_EQ(writeStrobe.end,
+              lrdimmSpec.tWL + lrdimmSpec.tCK * 8.0 + lrdimmSpec.tDBWriteLatency);
+}
+
 TEST(DDR5MemSpec, Timing)
 {
     auto variant = parseDDR5MemSpec();
@@ -433,6 +558,157 @@ TEST(DDR5Checker, ConstraintsAfterActivate)
               memSpec.tRRD_L);
 }
 
+TEST(DDR5Checker, RcdLatencyAppliesToHostAndDramTiming)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    auto tuned = raw;
+    tuned.memarchitecturespec.nbrOfRanks = 4;
+    tuned.memarchitecturespec.nbrOfDIMMRanks = 2;
+    tuned.memarchitecturespec.nbrOfDIMMsPerChannel = 2;
+    tuned.memarchitecturespec.nbrOfPhysicalRanks = 4;
+    tuned.memarchitecturespec.nbrOfLogicalRanks = 4;
+    tuned.memarchitecturespec.dimmType = "RDIMM";
+    tuned.memtimingspec.RCD_LatencyAdder = {2, 0};
+    DRAMSys::MemSpecDDR5 memSpec(tuned);
+    const DRAMSys::McConfig mcConfig(defaultMcConfig(), memSpec.tCK);
+    const sc_time rcdDimm0 = memSpec.tCK * 2.0;
+    const sc_time tBurst = memSpec.tCK * 8.0;
+    const sc_time crossRankDelay = tBurst + memSpec.tRTRS;
+
+    tlm::tlm_generic_payload dimm0Rank0;
+    setPayloadRankBank(dimm0Rank0, 0, 0);
+    tlm::tlm_generic_payload dimm0Rank1;
+    setPayloadRankBank(dimm0Rank1, 1, 0);
+    tlm::tlm_generic_payload dimm1Rank0;
+    setPayloadRankBank(dimm1Rank0, 2, 0);
+
+    DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+    checker.insert(DRAMSys::Command::RD, dimm0Rank0, 0);
+    // A command takes 2 nCK to reach DIMM 0. Constraints stay in DRAM time,
+    // and the host time for each DIMM removes that DIMM's RCD latency.
+    EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::RD, dimm0Rank0, 0),
+              memSpec.tCCD_L);
+    EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::RD, dimm0Rank1, 0),
+              crossRankDelay);
+    EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::RD, dimm1Rank0, 0),
+              rcdDimm0 + crossRankDelay);
+}
+
+TEST(DDR5Checker, LrdimmDataBufferDelayLeavesDramTimingUnchanged)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    auto tuned = raw;
+    tuned.memarchitecturespec.nbrOfRanks = 2;
+    tuned.memarchitecturespec.nbrOfDIMMRanks = 2;
+    tuned.memarchitecturespec.nbrOfPhysicalRanks = 2;
+    tuned.memarchitecturespec.nbrOfLogicalRanks = 2;
+    tuned.memarchitecturespec.dimmType = "LRDIMM";
+    tuned.memarchitecturespec.RCD_CAMode = "SDR2";
+    tuned.memtimingspec.RCD_LatencyAdder = {1};
+    tuned.memtimingspec.DB_ReadLatency = 4;
+    tuned.memtimingspec.DB_WriteLatency = 2;
+    DRAMSys::MemSpecDDR5 memSpec(tuned);
+    const DRAMSys::McConfig mcConfig(defaultMcConfig(), memSpec.tCK);
+    const sc_time tRDWR =
+        (((memSpec.tRL + memSpec.tCK * 8.0) + memSpec.tCK) - memSpec.tWL) + memSpec.tWPRE;
+
+    tlm::tlm_generic_payload payload;
+    setPayloadRankBank(payload, 0, 0);
+    DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+    EXPECT_EQ(checker.getDataBufferDelay(DRAMSys::Command::RD), memSpec.tDBReadLatency);
+    EXPECT_EQ(checker.getDataBufferDelay(DRAMSys::Command::MRR), memSpec.tDBReadLatency);
+    EXPECT_EQ(checker.getDataBufferDelay(DRAMSys::Command::WR), memSpec.tDBWriteLatency);
+    EXPECT_EQ(checker.getDataBufferDelay(DRAMSys::Command::MWRA), memSpec.tDBWriteLatency);
+    EXPECT_EQ(checker.getDataBufferDelay(DRAMSys::Command::ACT), SC_ZERO_TIME);
+
+    checker.insert(DRAMSys::Command::RD, payload, 0);
+    EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::RD, payload, 0),
+              memSpec.tCCD_L);
+    EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::WR, payload, 0), tRDWR);
+}
+
+TEST(DDR5Checker, ModuleWriteDieLimitAcrossSubchannels)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    auto tuned = raw;
+    tuned.memarchitecturespec.nbrOfChannels = 2;
+    tuned.memarchitecturespec.dimmType = "RDIMM";
+    tuned.memarchitecturespec.maxWriteDiesPerDIMM = 7;
+    DRAMSys::MemSpecDDR5 memSpec(tuned);
+    const DRAMSys::McConfig mcConfig(defaultMcConfig(), memSpec.tCK);
+    EXPECT_EQ(memSpec.maxWriteDiesPerChannel, 0U);
+    EXPECT_EQ(memSpec.maxWriteDiesPerDIMM, 7U);
+
+    tlm::tlm_generic_payload payload;
+    setPayloadRankBank(payload, 0, 0);
+    DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+    checker.insert(DRAMSys::Command::WR, payload, 0);
+    // Two 4-die write bursts on the two subchannels exceed the 7-die DIMM limit.
+    EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::WR, payload, 1),
+              memSpec.tCK * 8.0);
+
+    auto allowed = tuned;
+    allowed.memarchitecturespec.maxWriteDiesPerDIMM = 8;
+    DRAMSys::MemSpecDDR5 allowedSpec(allowed);
+    const DRAMSys::McConfig allowedConfig(defaultMcConfig(), allowedSpec.tCK);
+    DRAMSys::CheckerDDR5 allowedChecker(allowedSpec, allowedConfig);
+    allowedChecker.insert(DRAMSys::Command::WR, payload, 0);
+    EXPECT_EQ(allowedChecker.timeToSatisfyConstraints(DRAMSys::Command::WR, payload, 1),
+              SC_ZERO_TIME);
+}
+
+TEST(DDR5Checker, ModuleRefreshDieLimits)
+{
+    auto variant = parseDDR5MemSpec(kTwoRankMemSpecPath);
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+    const DRAMSys::McConfig mcConfig(defaultMcConfig(), memSpec.tCK);
+    EXPECT_EQ(memSpec.maxRefreshDiesPerChannel, 5U);
+    EXPECT_EQ(memSpec.maxRefreshDiesPerDIMM, 10U);
+
+    tlm::tlm_generic_payload rank0Bank0;
+    setPayloadRankBank(rank0Bank0, 0, 0);
+    tlm::tlm_generic_payload rank1Bank0;
+    setPayloadRankBank(rank1Bank0, 1, 0);
+    DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+    checker.insert(DRAMSys::Command::REFAB, rank0Bank0, 0);
+    // Same-rank timing does not constrain rank 1; the channel die limit does.
+    EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::REFAB, rank1Bank0, 0),
+              memSpec.tRFC);
+
+    auto crossChannel = raw;
+    crossChannel.memarchitecturespec.nbrOfChannels = 2;
+    crossChannel.memarchitecturespec.nbrOfRanks = 1;
+    crossChannel.memarchitecturespec.nbrOfDIMMRanks = 1;
+    crossChannel.memarchitecturespec.nbrOfDIMMsPerChannel = 1;
+    crossChannel.memarchitecturespec.nbrOfPhysicalRanks = 1;
+    crossChannel.memarchitecturespec.nbrOfLogicalRanks = 1;
+    crossChannel.memarchitecturespec.dimmType = "RDIMM";
+    crossChannel.memtimingspec.RCD_LatencyAdder = {0};
+    crossChannel.memarchitecturespec.maxRefreshDiesPerChannel = 0;
+    crossChannel.memarchitecturespec.maxRefreshDiesPerDIMM = 5;
+    DRAMSys::MemSpecDDR5 crossSpec(crossChannel);
+    const DRAMSys::McConfig crossConfig(defaultMcConfig(), crossSpec.tCK);
+    DRAMSys::CheckerDDR5 crossChecker(crossSpec, crossConfig);
+    crossChecker.insert(DRAMSys::Command::REFAB, rank0Bank0, 0);
+    // The two channels share one DIMM, so the DIMM limit blocks the second refresh.
+    EXPECT_EQ(crossChecker.timeToSatisfyConstraints(DRAMSys::Command::REFAB,
+                                                    rank0Bank0,
+                                                    1),
+              crossSpec.tRFC);
+}
+
 TEST(DDR5Checker, ConstraintsAfterRead)
 {
     auto variant = parseDDR5MemSpec();
@@ -517,6 +793,74 @@ TEST_F(DDR5DeathTest, UnsupportedConfigStops)
     auto badMpcCs = raw;
     badMpcCs.memtimingspec.MPC_CS = 9;
     EXPECT_DEATH(constructMemSpec(badMpcCs), "MPC_CS must be between 3.5 and 8 nCK");
+}
+
+TEST_F(DDR5DeathTest, InvalidRcdAndDimmConfigStops)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+
+    auto badDimmType = raw;
+    badDimmType.memarchitecturespec.dimmType = "SODIMM";
+    EXPECT_DEATH(constructMemSpec(badDimmType), "Unknown dimmType");
+
+    auto badCaMode = raw;
+    badCaMode.memarchitecturespec.RCD_CAMode = "QDR";
+    EXPECT_DEATH(constructMemSpec(badCaMode), "Unknown RCD_CAMode");
+
+    auto badRcdCount = raw;
+    badRcdCount.memtimingspec.RCD_LatencyAdder = {0, 0};
+    EXPECT_DEATH(constructMemSpec(badRcdCount),
+                 "RCD_LatencyAdder must have one entry per DIMM");
+
+    auto badRcdRange = raw;
+    badRcdRange.memtimingspec.RCD_LatencyAdder = {5};
+    EXPECT_DEATH(constructMemSpec(badRcdRange),
+                 "RCD_LatencyAdder must be between 0 and 4 nCK");
+
+    auto badUddimmRcd = raw;
+    badUddimmRcd.memtimingspec.RCD_LatencyAdder = {1};
+    EXPECT_DEATH(constructMemSpec(badUddimmRcd),
+                 "RCD_LatencyAdder must be zero for UDIMM");
+
+    auto badUddimmCa = raw;
+    badUddimmCa.memarchitecturespec.RCD_CAMode = "SDR1";
+    EXPECT_DEATH(constructMemSpec(badUddimmCa), "UDIMM requires RCD_CAMode DDR");
+
+    auto badUddimmDb = raw;
+    badUddimmDb.memtimingspec.DB_ReadLatency = 1;
+    EXPECT_DEATH(constructMemSpec(badUddimmDb), "Data buffer latency requires an LRDIMM");
+
+    auto badRdimmDb = raw;
+    badRdimmDb.memarchitecturespec.dimmType = "RDIMM";
+    badRdimmDb.memtimingspec.DB_WriteLatency = 2;
+    EXPECT_DEATH(constructMemSpec(badRdimmDb), "Data buffer latency requires an LRDIMM");
+
+    auto badRankCount = raw;
+    badRankCount.memarchitecturespec.nbrOfRanks = 2;
+    EXPECT_DEATH(constructMemSpec(badRankCount),
+                 "nbrOfRanks must equal nbrOfDIMMRanks");
+
+    auto badLimit = raw;
+    badLimit.memarchitecturespec.nbrOfRanks = 2;
+    badLimit.memarchitecturespec.nbrOfDIMMRanks = 2;
+    badLimit.memarchitecturespec.nbrOfPhysicalRanks = 2;
+    badLimit.memarchitecturespec.nbrOfLogicalRanks = 2;
+    badLimit.memarchitecturespec.maxRefreshDiesPerChannel = 3;
+    EXPECT_DEATH(constructMemSpec(badLimit),
+                 "maxRefreshDiesPerChannel must be at least devices per rank");
+
+    auto badDimmLimitOrder = raw;
+    badDimmLimitOrder.memarchitecturespec.nbrOfRanks = 2;
+    badDimmLimitOrder.memarchitecturespec.nbrOfDIMMRanks = 2;
+    badDimmLimitOrder.memarchitecturespec.nbrOfPhysicalRanks = 2;
+    badDimmLimitOrder.memarchitecturespec.nbrOfLogicalRanks = 2;
+    badDimmLimitOrder.memarchitecturespec.maxWriteDiesPerChannel = 7;
+    badDimmLimitOrder.memarchitecturespec.maxWriteDiesPerDIMM = 6;
+    EXPECT_DEATH(constructMemSpec(badDimmLimitOrder),
+                 "maxWriteDiesPerDIMM must be at least maxWriteDiesPerChannel");
 }
 
 TEST_F(DDR5DeathTest, ModeCommandsRequireAllBanksIdle)

@@ -11,6 +11,69 @@ namespace DRAMSys
 
 using DRAMUtils::MemSpec::RefModeTypeDDR5;
 
+namespace
+{
+
+MemSpecDDR5::DimmType parseDimmType(const std::string& value)
+{
+    if (value == "UDIMM")
+        return MemSpecDDR5::DimmType::UDIMM;
+    if (value == "RDIMM")
+        return MemSpecDDR5::DimmType::RDIMM;
+    if (value == "LRDIMM")
+        return MemSpecDDR5::DimmType::LRDIMM;
+    SC_REPORT_FATAL("MemSpecDDR5", ("Unknown dimmType: " + value).c_str());
+    return MemSpecDDR5::DimmType::UDIMM;
+}
+
+MemSpecDDR5::RcdCaMode parseRcdCaMode(const std::string& value)
+{
+    if (value == "DDR")
+        return MemSpecDDR5::RcdCaMode::DDR;
+    if (value == "SDR1")
+        return MemSpecDDR5::RcdCaMode::SDR1;
+    if (value == "SDR2")
+        return MemSpecDDR5::RcdCaMode::SDR2;
+    SC_REPORT_FATAL("MemSpecDDR5", ("Unknown RCD_CAMode: " + value).c_str());
+    return MemSpecDDR5::RcdCaMode::DDR;
+}
+
+std::vector<sc_time> parseRcdLatencies(const std::vector<uint64_t>& adders,
+                                       uint64_t dimmsPerChannel,
+                                       sc_time tCK)
+{
+    std::vector<sc_time> result;
+    if (dimmsPerChannel == 0)
+        return result;
+    result.reserve(static_cast<std::size_t>(dimmsPerChannel));
+    for (std::size_t i = 0; i < dimmsPerChannel; ++i)
+    {
+        const uint64_t adder = (i < adders.size()) ? adders[i] : 0;
+        result.push_back(tCK * static_cast<double>(adder));
+    }
+    return result;
+}
+
+uint64_t effectiveModuleDieLimit(uint64_t configured,
+                                 uint64_t ranksPerDIMM,
+                                 uint64_t bitWidth,
+                                 bool perDimm)
+{
+    if (configured != 0)
+        return configured;
+    if (ranksPerDIMM <= 1)
+        return 0;
+    if (bitWidth == 16)
+        return perDimm ? 4 : 2;
+    if (bitWidth == 8)
+        return perDimm ? 10 : 5;
+    if (bitWidth == 4)
+        return perDimm ? 20 : 10;
+    return 0;
+}
+
+} // namespace
+
 MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
     MemSpec(memSpec,
             memSpec.memarchitecturespec.nbrOfChannels,
@@ -78,6 +141,35 @@ MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
     tVrefCS_Delay(tCK * memSpec.memtimingspec.VrefCS_Delay),
     tZQCAL(tCK * memSpec.memtimingspec.ZQCAL),
     tZQLAT(tCK * memSpec.memtimingspec.ZQLAT),
+    dimmsPerChannel(memSpec.memarchitecturespec.nbrOfDIMMsPerChannel),
+    ranksPerDIMM(memSpec.memarchitecturespec.nbrOfDIMMRanks),
+    dimmType(parseDimmType(memSpec.memarchitecturespec.dimmType)),
+    rcdCaMode(parseRcdCaMode(memSpec.memarchitecturespec.RCD_CAMode)),
+    tRCDLatency(parseRcdLatencies(memSpec.memtimingspec.RCD_LatencyAdder,
+                                  memSpec.memarchitecturespec.nbrOfDIMMsPerChannel,
+                                  tCK)),
+    tDBReadLatency(tCK * static_cast<double>(memSpec.memtimingspec.DB_ReadLatency)),
+    tDBWriteLatency(tCK * static_cast<double>(memSpec.memtimingspec.DB_WriteLatency)),
+    maxWriteDiesPerChannel(effectiveModuleDieLimit(
+        memSpec.memarchitecturespec.maxWriteDiesPerChannel,
+        memSpec.memarchitecturespec.nbrOfDIMMRanks,
+        memSpec.memarchitecturespec.width,
+        false)),
+    maxRefreshDiesPerChannel(effectiveModuleDieLimit(
+        memSpec.memarchitecturespec.maxRefreshDiesPerChannel,
+        memSpec.memarchitecturespec.nbrOfDIMMRanks,
+        memSpec.memarchitecturespec.width,
+        false)),
+    maxWriteDiesPerDIMM(effectiveModuleDieLimit(
+        memSpec.memarchitecturespec.maxWriteDiesPerDIMM,
+        memSpec.memarchitecturespec.nbrOfDIMMRanks,
+        memSpec.memarchitecturespec.width,
+        true)),
+    maxRefreshDiesPerDIMM(effectiveModuleDieLimit(
+        memSpec.memarchitecturespec.maxRefreshDiesPerDIMM,
+        memSpec.memarchitecturespec.nbrOfDIMMRanks,
+        memSpec.memarchitecturespec.width,
+        true)),
     raaimt(static_cast<unsigned>(memSpec.memarchitecturespec.RAAIMT)),
     raammt(static_cast<unsigned>(memSpec.memarchitecturespec.RAAMMT)),
     raadec(static_cast<unsigned>(memSpec.memarchitecturespec.RAADEC))
@@ -92,6 +184,56 @@ MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
                         "Number of banks must be a nonzero multiple of the number of bank groups.");
     if (memSpec.memtimingspec.MPC_CS < 4 || memSpec.memtimingspec.MPC_CS > 8)
         SC_REPORT_FATAL("MemSpecDDR5", "MPC_CS must be between 3.5 and 8 nCK.");
+    if (ranksPerDIMM == 0 || dimmsPerChannel == 0)
+        SC_REPORT_FATAL("MemSpecDDR5",
+                        "nbrOfDIMMRanks and nbrOfDIMMsPerChannel must be nonzero.");
+    if (memSpec.memarchitecturespec.nbrOfRanks != ranksPerDIMM * dimmsPerChannel)
+        SC_REPORT_FATAL(
+            "MemSpecDDR5",
+            "nbrOfRanks must equal nbrOfDIMMRanks * nbrOfDIMMsPerChannel.");
+    if (memSpec.memtimingspec.RCD_LatencyAdder.size() != dimmsPerChannel)
+        SC_REPORT_FATAL("MemSpecDDR5", "RCD_LatencyAdder must have one entry per DIMM.");
+    for (const uint64_t adder : memSpec.memtimingspec.RCD_LatencyAdder)
+    {
+        if (adder > 4)
+            SC_REPORT_FATAL("MemSpecDDR5",
+                            "RCD_LatencyAdder must be between 0 and 4 nCK.");
+    }
+    if (dimmType == DimmType::UDIMM && rcdCaMode != RcdCaMode::DDR)
+        SC_REPORT_FATAL("MemSpecDDR5", "UDIMM requires RCD_CAMode DDR.");
+    if (dimmType == DimmType::UDIMM)
+    {
+        for (const sc_time latency : tRCDLatency)
+        {
+            if (latency != SC_ZERO_TIME)
+                SC_REPORT_FATAL("MemSpecDDR5", "RCD_LatencyAdder must be zero for UDIMM.");
+        }
+    }
+    if (dimmType != DimmType::LRDIMM &&
+        (memSpec.memtimingspec.DB_ReadLatency != 0 ||
+         memSpec.memtimingspec.DB_WriteLatency != 0))
+        SC_REPORT_FATAL("MemSpecDDR5", "Data buffer latency requires an LRDIMM.");
+
+    auto validateLimit = [&](uint64_t limit, const char* name)
+    {
+        if (limit != 0 && limit < devicesPerRank)
+        {
+            SC_REPORT_FATAL("MemSpecDDR5",
+                            (std::string(name) + " must be at least devices per rank.").c_str());
+        }
+    };
+    validateLimit(maxWriteDiesPerChannel, "maxWriteDiesPerChannel");
+    validateLimit(maxRefreshDiesPerChannel, "maxRefreshDiesPerChannel");
+    validateLimit(maxWriteDiesPerDIMM, "maxWriteDiesPerDIMM");
+    validateLimit(maxRefreshDiesPerDIMM, "maxRefreshDiesPerDIMM");
+    if (maxWriteDiesPerDIMM != 0 && maxWriteDiesPerChannel != 0 &&
+        maxWriteDiesPerDIMM < maxWriteDiesPerChannel)
+        SC_REPORT_FATAL("MemSpecDDR5",
+                        "maxWriteDiesPerDIMM must be at least maxWriteDiesPerChannel.");
+    if (maxRefreshDiesPerDIMM != 0 && maxRefreshDiesPerChannel != 0 &&
+        maxRefreshDiesPerDIMM < maxRefreshDiesPerChannel)
+        SC_REPORT_FATAL("MemSpecDDR5",
+                        "maxRefreshDiesPerDIMM must be at least maxRefreshDiesPerChannel.");
 
     // DDR5 uses a two-cycle command/address bus.
     std::fill(commandLengthInCycles.begin(), commandLengthInCycles.end(), 2.0);
@@ -197,14 +339,26 @@ MemSpecDDR5::getIntervalOnDataStrobe(Command command,
                                      [[maybe_unused]] const tlm::tlm_generic_payload& payload) const
 {
     if (command == Command::RD || command == Command::RDA)
-        return {tRL, tRL + burstDuration};
+        return {tRL + tDBReadLatency, tRL + burstDuration + tDBReadLatency};
 
     if (command == Command::WR || command == Command::WRA || command == Command::MWR ||
         command == Command::MWRA)
-        return {tWL, tWL + burstDuration};
+        return {tWL + tDBWriteLatency, tWL + burstDuration + tDBWriteLatency};
 
     SC_REPORT_FATAL("MemSpec", "Method was called with invalid argument");
     throw;
+}
+
+sc_time MemSpecDDR5::getDataBufferDelay(Command command) const
+{
+    if (dimmType != DimmType::LRDIMM)
+        return SC_ZERO_TIME;
+    if (command == Command::RD || command == Command::RDA || command == Command::MRR)
+        return tDBReadLatency;
+    if (command == Command::WR || command == Command::MWR || command == Command::WRA ||
+        command == Command::MWRA)
+        return tDBWriteLatency;
+    return SC_ZERO_TIME;
 }
 
 bool MemSpecDDR5::requiresMaskedWrite(const tlm::tlm_generic_payload& payload) const
