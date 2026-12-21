@@ -7,7 +7,10 @@
 #include "DRAMSys/configuration/memspec/MemSpecDDR5.h"
 #include "DRAMSys/controller/McConfig.h"
 
+#include <array>
+#include <cstddef>
 #include <queue>
+#include <vector>
 
 namespace DRAMSys
 {
@@ -20,6 +23,8 @@ public:
     void insert(Command command, const tlm::tlm_generic_payload& payload, int controllerID) override;
 
 private:
+    static constexpr std::size_t kMpcTargetCount = 3;
+
     const MemSpecDDR5& memSpec;
 
     sc_core::sc_time tBURST;
@@ -48,6 +53,10 @@ private:
     CommandArray<BankVector<sc_core::sc_time>> nextCommandByBank;
     CommandArray<BankGroupVector<sc_core::sc_time>> nextCommandByBankGroup;
     CommandArray<RankVector<sc_core::sc_time>> nextCommandByRank;
+    std::array<RankVector<sc_core::sc_time>, kMpcTargetCount> nextMpcByTarget;
+    RankVector<sc_core::sc_time> nextTrainingMrr;
+    RankVector<sc_core::sc_time> nextNonTrainingMrr;
+    std::vector<bool> bankActive;
 
     RankVector<std::queue<sc_core::sc_time>> last4ActivatesOnRank;
     std::vector<sc_core::sc_time> nextCommandOnBus;

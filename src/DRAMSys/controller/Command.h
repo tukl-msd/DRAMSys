@@ -81,16 +81,69 @@ public:
         PDXA,    // 24
         PDXP,    // 25
         SREFEX,  // 26
-        END_ENUM // 27, To mark the end of this enumeration
+        MRR,     // 27
+        MRW,     // 28
+        MPC,     // 29
+        VREFCA,  // 30
+        VREFCS,  // 31
+        END_ENUM // 32, To mark the end of this enumeration
     };
+
+    // MPC opcode field values from the DDR5 command truth table.
+    enum MpcOpcode : uint8_t
+    {
+        MPC_CSTMX = 0x00,
+        MPC_CSTMN = 0x01,
+        MPC_DLL_RESET = 0x02,
+        MPC_CATM = 0x03,
+        MPC_ZQCLH = 0x04,
+        MPC_ZQCST = 0x05,
+        MPC_DQSOSCSP = 0x06,
+        MPC_DQSOSCST = 0x07,
+        MPC_SET2N = 0x08,
+        MPC_SET1N = 0x09,
+        MPC_PDAENPX = 0x0A,
+        MPC_PDAENPE = 0x0B,
+        MPC_ECS = 0x0C,
+        MPC_REFRTTAP = 0x1F,
+        MPC_RTTCKA_FIRST = 0x20,
+        MPC_RTTCKA_LAST = 0x27,
+        MPC_RTTCKB_FIRST = 0x28,
+        MPC_RTTCKB_LAST = 0x2F,
+        MPC_RTTCSA_FIRST = 0x30,
+        MPC_RTTCSA_LAST = 0x37,
+        MPC_RTTCSB_FIRST = 0x38,
+        MPC_RTTCSB_LAST = 0x3F,
+        MPC_RTTCAA_FIRST = 0x40,
+        MPC_RTTCAA_LAST = 0x47,
+        MPC_RTTCAB_FIRST = 0x48,
+        MPC_RTTCAB_LAST = 0x4F,
+        MPC_DQSRTTPARK_FIRST = 0x50,
+        MPC_DQSRTTPARK_LAST = 0x57,
+        MPC_RTTPARK_FIRST = 0x58,
+        MPC_RTTPARK_LAST = 0x5F,
+        MPC_PDAENID_FIRST = 0x60,
+        MPC_PDAENID_LAST = 0x6F,
+        MPC_PDASLID_FIRST = 0x70,
+        MPC_PDASLID_LAST = 0x7F,
+        MPC_CONFIGTDLLK_FIRST = 0x80,
+        MPC_CONFIGTDLLK_LAST = 0x8F,
+        MPC_CSGEARDOWN = 0x91
+    };
+
+    static constexpr uint8_t kTrainingPatternModeRegister = 31;
+    static constexpr uint8_t kDfeModeRegisterFirst = 0x70;
+    static constexpr uint8_t kDfeModeRegisterLast = 0xF8;
 
 private:
     Type type;
+    uint8_t opcode;
 
 public:
-    Command(Type type) : type(type) {}
+    Command(Type type, uint8_t opcode = 0) : type(type), opcode(opcode) {}
 
     [[nodiscard]] std::string toString() const;
+    [[nodiscard]] uint8_t getOpcode() const { return opcode; }
     static unsigned numberOfCommands();
     [[nodiscard]] bool isBankCommand() const;
     [[nodiscard]] bool is2BankCommand() const;
@@ -100,6 +153,11 @@ public:
     [[nodiscard]] bool isCasCommand() const;
     [[nodiscard]] bool isRasCommand() const;
     [[nodiscard]] bool isPowerDownOrSelfRefreshCommand() const;
+    [[nodiscard]] bool isModeRegisterOrMpcCommand() const;
+
+    [[nodiscard]] static bool isSupportedMpcOpcode(uint8_t opcode);
+    [[nodiscard]] static bool mpcRequiresAllBanksIdle(uint8_t opcode);
+    [[nodiscard]] static bool isDfeModeRegister(uint8_t address);
 
 #ifdef USE_DRAMPOWER
     [[nodiscard]] DRAMPower::CmdType toDRAMPowerCommand() const;

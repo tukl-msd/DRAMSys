@@ -106,7 +106,18 @@
             "PRPDEN": 2,
             "REFPDEN": 2,
             "CSL": 24,
-            "DLLK": 1536
+            "DLLK": 1536,
+            "MRR": 34,
+            "MRR_p": 8,
+            "MRW": 12,
+            "MRD": 34,
+            "DFE": 192,
+            "MPC_Delay": 34,
+            "MPC_CS": 4,
+            "VrefCA_Delay": 34,
+            "VrefCS_Delay": 34,
+            "ZQCAL": 2400,
+            "ZQLAT": 72
         },
         "bankwisespec": {
             "factRho": 1.0

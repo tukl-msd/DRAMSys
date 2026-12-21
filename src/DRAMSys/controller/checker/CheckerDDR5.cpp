@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <string>
 
 using namespace sc_core;
 using namespace tlm;
@@ -17,6 +18,13 @@ const std::array<Command, 4> kWriteCommands = {
     Command::WR, Command::MWR, Command::WRA, Command::MWRA};
 const std::array<Command, 6> kReadWriteCommands = {
     Command::RD, Command::RDA, Command::WR, Command::MWR, Command::WRA, Command::MWRA};
+
+enum class MpcTarget : std::size_t
+{
+    AllBanksIdle = 0,
+    ZqStart = 1,
+    ZqLatch = 2
+};
 
 bool isSupportedCommand(Command command)
 {
@@ -42,6 +50,11 @@ bool isSupportedCommand(Command command)
     case Command::PDXP:
     case Command::SREFEN:
     case Command::SREFEX:
+    case Command::MRR:
+    case Command::MRW:
+    case Command::MPC:
+    case Command::VREFCA:
+    case Command::VREFCS:
         return true;
     default:
         return false;
@@ -54,6 +67,24 @@ void reportUnsupportedCommand(Command command)
                     ("Command not supported by the minimal DDR5 model: " +
                      command.toString())
                         .c_str());
+}
+
+bool validateCommand(Command command)
+{
+    if (!isSupportedCommand(command))
+    {
+        reportUnsupportedCommand(command);
+        return false;
+    }
+    if (command == Command::MPC && !Command::isSupportedMpcOpcode(command.getOpcode()))
+    {
+        SC_REPORT_FATAL("CheckerDDR5",
+                        ("Unsupported MPC opcode for the minimal DDR5 model: " +
+                         std::to_string(command.getOpcode()))
+                            .c_str());
+        return false;
+    }
+    return true;
 }
 
 } // namespace
@@ -79,6 +110,14 @@ CheckerDDR5::CheckerDDR5(const MemSpecDDR5& memSpec, const McConfig& config) :
         memSpec.numberOfChannels * memSpec.bankGroupsPerChannel, SC_ZERO_TIME)});
     nextCommandByRank.fill(
         {RankVector<sc_time>(memSpec.numberOfChannels * memSpec.ranksPerChannel, SC_ZERO_TIME)});
+    for (auto& target : nextMpcByTarget)
+        target = RankVector<sc_time>(
+            memSpec.numberOfChannels * memSpec.ranksPerChannel, SC_ZERO_TIME);
+    nextTrainingMrr = RankVector<sc_time>(
+        memSpec.numberOfChannels * memSpec.ranksPerChannel, SC_ZERO_TIME);
+    nextNonTrainingMrr = RankVector<sc_time>(
+        memSpec.numberOfChannels * memSpec.ranksPerChannel, SC_ZERO_TIME);
+    bankActive.assign(memSpec.numberOfChannels * memSpec.banksPerChannel, false);
     last4ActivatesOnRank =
         RankVector<std::queue<sc_time>>(memSpec.numberOfChannels * memSpec.ranksPerChannel);
 
@@ -105,11 +144,8 @@ sc_time CheckerDDR5::timeToSatisfyConstraints(Command command,
                                               const tlm_generic_payload& payload,
                                               int controllerID) const
 {
-    if (!isSupportedCommand(command))
-    {
-        reportUnsupportedCommand(command);
+    if (!validateCommand(command))
         return SC_ZERO_TIME;
-    }
 
     const std::size_t bankOffset = controllerID * memSpec.banksPerChannel;
     const std::size_t bankRelative =
@@ -139,6 +175,30 @@ sc_time CheckerDDR5::timeToSatisfyConstraints(Command command,
         earliestTimeToStart = std::max(earliestTimeToStart, nextCommandByBank[command][bank]);
     earliestTimeToStart = std::max(earliestTimeToStart, nextCommandByBankGroup[command][bankGroup]);
     earliestTimeToStart = std::max(earliestTimeToStart, nextCommandByRank[command][rank]);
+
+    if (command == Command::MRR)
+    {
+        const auto& mrrTargets =
+            (command.getOpcode() == Command::kTrainingPatternModeRegister) ? nextTrainingMrr
+                                                                           : nextNonTrainingMrr;
+        earliestTimeToStart = std::max(earliestTimeToStart, mrrTargets[rank]);
+    }
+    if (command == Command::MPC)
+    {
+        auto constrainFromTarget = [&](MpcTarget target)
+        {
+            earliestTimeToStart = std::max(
+                earliestTimeToStart,
+                nextMpcByTarget[static_cast<std::size_t>(target)][rank]);
+        };
+        if (command.getOpcode() == Command::MPC_ZQCST)
+            constrainFromTarget(MpcTarget::ZqStart);
+        else if (command.getOpcode() == Command::MPC_ZQCLH)
+            constrainFromTarget(MpcTarget::ZqLatch);
+        else if (Command::mpcRequiresAllBanksIdle(command.getOpcode()))
+            constrainFromTarget(MpcTarget::AllBanksIdle);
+    }
+
     earliestTimeToStart = std::max(earliestTimeToStart, nextCommandOnBus[controllerID]);
 
     return earliestTimeToStart;
@@ -146,11 +206,8 @@ sc_time CheckerDDR5::timeToSatisfyConstraints(Command command,
 
 void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, int controllerID)
 {
-    if (!isSupportedCommand(command))
-    {
-        reportUnsupportedCommand(command);
+    if (!validateCommand(command))
         return;
-    }
 
     const std::size_t bankOffset = controllerID * memSpec.banksPerChannel;
     const std::size_t bankRelative = static_cast<std::size_t>(ControllerExtension::getBank(payload));
@@ -163,6 +220,26 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
     const std::size_t rankRelative = static_cast<std::size_t>(ControllerExtension::getRank(payload));
     const auto rankAbsolute = static_cast<Rank>(rankOffset + rankRelative);
     const std::size_t rankBase = rankRelative * memSpec.banksPerRank;
+
+    auto allBanksIdle = [&]()
+    {
+        for (std::size_t bankID = 0; bankID < memSpec.banksPerRank; ++bankID)
+        {
+            if (bankActive[static_cast<std::size_t>(Bank(bankOffset + rankBase + bankID))])
+                return false;
+        }
+        return true;
+    };
+    const bool requiresAllBanksIdle =
+        command == Command::MRR || command == Command::MRW || command == Command::VREFCA ||
+        command == Command::VREFCS ||
+        (command == Command::MPC && Command::mpcRequiresAllBanksIdle(command.getOpcode()));
+    if (requiresAllBanksIdle && !allBanksIdle())
+    {
+        SC_REPORT_FATAL("CheckerDDR5",
+                        ("Command requires all banks idle: " + command.toString()).c_str());
+        return;
+    }
 
     PRINTDEBUGMESSAGE("CheckerDDR5",
                       "Changing state on bank " + std::to_string(bankRelative) +
@@ -236,6 +313,22 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
             earliest = std::max(earliest, currentTime + delay);
         }
     };
+    auto constrainMpcTarget = [&](MpcTarget target, const sc_time& delay)
+    {
+        sc_time& earliest =
+            nextMpcByTarget[static_cast<std::size_t>(target)][rankAbsolute];
+        earliest = std::max(earliest, currentTime + delay);
+    };
+    auto constrainAllSupportedCommands = [&](const sc_time& delay,
+                                             Command skip = Command::NOP)
+    {
+        for (std::size_t i = 0; i < Command::END_ENUM; ++i)
+        {
+            const Command next(static_cast<Command::Type>(i));
+            if (isSupportedCommand(next) && next != skip)
+                constrainRank(next, delay);
+        }
+    };
     auto constrainAfterPowerDown = [&](const sc_time& delay)
     {
         for (std::size_t i = 0; i < Command::END_ENUM; ++i)
@@ -262,6 +355,11 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainRank(Command::PDEA, tRDPDEN);
         constrainRank(Command::PDEP, tRDPDEN);
         constrainRank(Command::SREFEN, tRDPDEN);
+        constrainRank(Command::MRR, tRDAACT);
+        constrainRank(Command::MRW, tRDAACT);
+        constrainMpcTarget(MpcTarget::AllBanksIdle, tRDAACT);
+        constrainRank(Command::VREFCA, tRDAACT);
+        constrainRank(Command::VREFCS, tRDAACT);
         for (const Command next : kWriteCommands)
         {
             constrainBank(next, tRDWR);
@@ -289,12 +387,18 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainRank(Command::PDEA, tRDPDEN);
         constrainRank(Command::PDEP, tRDPDEN);
         constrainRank(Command::SREFEN, std::max(tRDPDEN, tRDAACT));
+        constrainRank(Command::MRR, tRDAACT);
+        constrainRank(Command::MRW, tRDAACT);
+        constrainMpcTarget(MpcTarget::AllBanksIdle, tRDAACT);
+        constrainRank(Command::VREFCA, tRDAACT);
+        constrainRank(Command::VREFCS, tRDAACT);
         for (const Command next : kWriteCommands)
         {
             constrainBankGroup(next, tRDWR);
             constrainRank(next, tRDWR);
             constrainOtherRanks(next, tRDWR_R);
         }
+        bankActive[static_cast<std::size_t>(bankAbsolute)] = false;
         break;
 
     case Command::WR:
@@ -321,6 +425,11 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainRank(Command::PDEA, tWRPDEN);
         constrainRank(Command::PDEP, tWRPDEN);
         constrainRank(Command::SREFEN, tWRPDEN);
+        constrainRank(Command::MRR, tWRAACT);
+        constrainRank(Command::MRW, tWRAACT);
+        constrainMpcTarget(MpcTarget::AllBanksIdle, tWRAACT);
+        constrainRank(Command::VREFCA, tWRAACT);
+        constrainRank(Command::VREFCS, tWRAACT);
         for (const Command next : kWriteCommands)
         {
             constrainRank(next, memSpec.tCCD_S_WR);
@@ -357,11 +466,17 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainRank(Command::PDEA, tWRAPDEN);
         constrainRank(Command::PDEP, tWRAPDEN);
         constrainRank(Command::SREFEN, std::max(tWRAPDEN, tWRAACT));
+        constrainRank(Command::MRR, tWRAACT);
+        constrainRank(Command::MRW, tWRAACT);
+        constrainMpcTarget(MpcTarget::AllBanksIdle, tWRAACT);
+        constrainRank(Command::VREFCA, tWRAACT);
+        constrainRank(Command::VREFCS, tWRAACT);
         for (const Command next : kWriteCommands)
         {
             constrainRank(next, memSpec.tCCD_S_WR);
             constrainOtherRanks(next, tBURST + memSpec.tRTRS);
         }
+        bankActive[static_cast<std::size_t>(bankAbsolute)] = false;
         break;
     }
 
@@ -394,6 +509,7 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
             earliest = std::max(earliest, constraint);
             last4ActivatesOnRank[rankAbsolute].pop();
         }
+        bankActive[static_cast<std::size_t>(bankAbsolute)] = true;
         break;
 
     case Command::PREPB:
@@ -408,6 +524,13 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainRank(Command::PDEA, memSpec.tPRPDEN);
         constrainRank(Command::PDEP, memSpec.tPRPDEN);
         constrainRank(Command::SREFEN, memSpec.tRP);
+        constrainRank(Command::MRR, memSpec.tRP);
+        constrainRank(Command::MRW, memSpec.tRP);
+        constrainMpcTarget(MpcTarget::AllBanksIdle, memSpec.tRP);
+        constrainMpcTarget(MpcTarget::ZqStart, memSpec.tCK);
+        constrainRank(Command::VREFCA, memSpec.tRP);
+        constrainRank(Command::VREFCS, memSpec.tRP);
+        bankActive[static_cast<std::size_t>(bankAbsolute)] = false;
         break;
 
     case Command::PRESB:
@@ -422,6 +545,16 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainRank(Command::PDEA, memSpec.tPRPDEN);
         constrainRank(Command::PDEP, memSpec.tPRPDEN);
         constrainRank(Command::SREFEN, memSpec.tRP);
+        constrainRank(Command::MRR, memSpec.tRP);
+        constrainRank(Command::MRW, memSpec.tRP);
+        constrainMpcTarget(MpcTarget::AllBanksIdle, memSpec.tRP);
+        constrainMpcTarget(MpcTarget::ZqStart, memSpec.tCK);
+        constrainRank(Command::VREFCA, memSpec.tRP);
+        constrainRank(Command::VREFCS, memSpec.tRP);
+        for (std::size_t bankID = bankRelative % memSpec.banksPerGroup;
+             bankID < memSpec.banksPerRank;
+             bankID += memSpec.banksPerGroup)
+            bankActive[static_cast<std::size_t>(Bank(bankOffset + rankBase + bankID))] = false;
         break;
 
     case Command::PREAB:
@@ -436,6 +569,14 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainRank(Command::PDEA, memSpec.tPRPDEN);
         constrainRank(Command::PDEP, memSpec.tPRPDEN);
         constrainRank(Command::SREFEN, memSpec.tRP);
+        constrainRank(Command::MRR, memSpec.tRP);
+        constrainRank(Command::MRW, memSpec.tRP);
+        constrainMpcTarget(MpcTarget::AllBanksIdle, memSpec.tRP);
+        constrainMpcTarget(MpcTarget::ZqStart, memSpec.tCK);
+        constrainRank(Command::VREFCA, memSpec.tRP);
+        constrainRank(Command::VREFCS, memSpec.tRP);
+        for (std::size_t bankID = 0; bankID < memSpec.banksPerRank; ++bankID)
+            bankActive[static_cast<std::size_t>(Bank(bankOffset + rankBase + bankID))] = false;
         break;
 
     case Command::REFSB:
@@ -449,6 +590,11 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainRank(Command::PDEA, memSpec.tREFPDEN);
         constrainRank(Command::PDEP, memSpec.tREFPDEN);
         constrainRank(Command::SREFEN, memSpec.tRFCsb);
+        constrainRank(Command::MRR, memSpec.tRFCsb);
+        constrainRank(Command::MRW, memSpec.tRFCsb);
+        constrainMpcTarget(MpcTarget::AllBanksIdle, memSpec.tRFCsb);
+        constrainRank(Command::VREFCA, memSpec.tRFCsb);
+        constrainRank(Command::VREFCS, memSpec.tRFCsb);
         break;
 
     case Command::REFAB:
@@ -464,6 +610,11 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainRank(Command::PDEA, memSpec.tREFPDEN);
         constrainRank(Command::PDEP, memSpec.tREFPDEN);
         constrainRank(Command::SREFEN, memSpec.tRFC);
+        constrainRank(Command::MRR, memSpec.tRFC);
+        constrainRank(Command::MRW, memSpec.tRFC);
+        constrainMpcTarget(MpcTarget::AllBanksIdle, memSpec.tRFC);
+        constrainRank(Command::VREFCA, memSpec.tRFC);
+        constrainRank(Command::VREFCS, memSpec.tRFC);
         break;
 
     case Command::PDEA:
@@ -495,8 +646,62 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainRank(Command::PDEA, memSpec.tXS);
         constrainRank(Command::PDEP, memSpec.tXS);
         constrainRank(Command::SREFEN, memSpec.tXS);
+        constrainRank(Command::MRW, memSpec.tXS);
+        constrainRank(Command::MPC, memSpec.tXS);
+        constrainRank(Command::VREFCA, memSpec.tXS);
+        constrainRank(Command::VREFCS, memSpec.tXS);
+        constrainRank(Command::MRR, memSpec.tXS_DLL);
         for (const Command next : kReadWriteCommands)
             constrainRank(next, memSpec.tXS_DLL);
+        break;
+
+    case Command::MRR:
+    {
+        constrainAllSupportedCommands(memSpec.tMRD, Command::MRR);
+        constrainRank(Command::MRW, tRDPDEN);
+        constrainRank(Command::MPC, tRDPDEN);
+        constrainRank(Command::VREFCA, tRDPDEN);
+        constrainRank(Command::VREFCS, tRDPDEN);
+        constrainRank(Command::PDEA, tRDPDEN);
+        constrainRank(Command::PDEP, tRDPDEN);
+        constrainRank(Command::SREFEN, tRDPDEN);
+        const bool training = command.getOpcode() == Command::kTrainingPatternModeRegister;
+        sc_time& trainingTarget = nextTrainingMrr[rankAbsolute];
+        trainingTarget =
+            std::max(trainingTarget, currentTime + (training ? memSpec.tMRR_p : memSpec.tMRR));
+        sc_time& nonTrainingTarget = nextNonTrainingMrr[rankAbsolute];
+        nonTrainingTarget = std::max(nonTrainingTarget, currentTime + memSpec.tMRR);
+        break;
+    }
+
+    case Command::MRW:
+        constrainAllSupportedCommands(memSpec.tMRD, Command::MRW);
+        constrainRank(Command::MRW, memSpec.tMRW);
+        if (Command::isDfeModeRegister(command.getOpcode()))
+        {
+            for (const Command next : kReadWriteCommands)
+                constrainRank(next, memSpec.tDFE);
+        }
+        break;
+
+    case Command::MPC:
+        constrainAllSupportedCommands(memSpec.tMPC_Delay);
+        if (command.getOpcode() == Command::MPC_ZQCST)
+        {
+            // A new calibration start or latch waits until the running calibration ends.
+            constrainMpcTarget(MpcTarget::ZqStart, memSpec.tZQCAL);
+            constrainMpcTarget(MpcTarget::ZqLatch, memSpec.tZQCAL);
+        }
+        else if (command.getOpcode() == Command::MPC_ZQCLH)
+            constrainAllSupportedCommands(memSpec.tZQLAT);
+        break;
+
+    case Command::VREFCA:
+        constrainAllSupportedCommands(memSpec.tVrefCA_Delay);
+        break;
+
+    case Command::VREFCS:
+        constrainAllSupportedCommands(memSpec.tVrefCS_Delay);
         break;
 
     default:

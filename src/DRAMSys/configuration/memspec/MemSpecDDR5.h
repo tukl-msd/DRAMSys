@@ -56,6 +56,17 @@ public:
     const sc_core::sc_time tACTPDEN;
     const sc_core::sc_time tPRPDEN;
     const sc_core::sc_time tREFPDEN;
+    const sc_core::sc_time tMRR;
+    const sc_core::sc_time tMRR_p;
+    const sc_core::sc_time tMRW;
+    const sc_core::sc_time tMRD;
+    const sc_core::sc_time tDFE;
+    const sc_core::sc_time tMPC_Delay;
+    const sc_core::sc_time tMPC_CS;
+    const sc_core::sc_time tVrefCA_Delay;
+    const sc_core::sc_time tVrefCS_Delay;
+    const sc_core::sc_time tZQCAL;
+    const sc_core::sc_time tZQLAT;
 
     void print() const override;
 

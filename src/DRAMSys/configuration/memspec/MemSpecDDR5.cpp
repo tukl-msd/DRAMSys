@@ -67,6 +67,17 @@ MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
     tACTPDEN(tCK * memSpec.memtimingspec.ACTPDEN),
     tPRPDEN(tCK * memSpec.memtimingspec.PRPDEN),
     tREFPDEN(tCK * memSpec.memtimingspec.REFPDEN),
+    tMRR(tCK * memSpec.memtimingspec.MRR),
+    tMRR_p(tCK * memSpec.memtimingspec.MRR_p),
+    tMRW(tCK * memSpec.memtimingspec.MRW),
+    tMRD(tCK * memSpec.memtimingspec.MRD),
+    tDFE(tCK * memSpec.memtimingspec.DFE),
+    tMPC_Delay(tCK * memSpec.memtimingspec.MPC_Delay),
+    tMPC_CS(tCK * memSpec.memtimingspec.MPC_CS),
+    tVrefCA_Delay(tCK * memSpec.memtimingspec.VrefCA_Delay),
+    tVrefCS_Delay(tCK * memSpec.memtimingspec.VrefCS_Delay),
+    tZQCAL(tCK * memSpec.memtimingspec.ZQCAL),
+    tZQLAT(tCK * memSpec.memtimingspec.ZQLAT),
     raaimt(static_cast<unsigned>(memSpec.memarchitecturespec.RAAIMT)),
     raammt(static_cast<unsigned>(memSpec.memarchitecturespec.RAAMMT)),
     raadec(static_cast<unsigned>(memSpec.memarchitecturespec.RAADEC))
@@ -79,6 +90,8 @@ MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
         memSpec.memarchitecturespec.nbrOfBanks % memSpec.memarchitecturespec.nbrOfBankGroups != 0)
         SC_REPORT_FATAL("MemSpecDDR5",
                         "Number of banks must be a nonzero multiple of the number of bank groups.");
+    if (memSpec.memtimingspec.MPC_CS < 4 || memSpec.memtimingspec.MPC_CS > 8)
+        SC_REPORT_FATAL("MemSpecDDR5", "MPC_CS must be between 3.5 and 8 nCK.");
 
     // DDR5 uses a two-cycle command/address bus.
     std::fill(commandLengthInCycles.begin(), commandLengthInCycles.end(), 2.0);
@@ -158,6 +171,21 @@ sc_time MemSpecDDR5::getExecutionTime(Command command,
 
     if (command == Command::REFSB || command == Command::RFMSB)
         return tRFCsb;
+
+    if (command == Command::MRR)
+        return tRL + burstDuration;
+
+    if (command == Command::MRW)
+        return tMRD;
+
+    if (command == Command::MPC)
+        return tMPC_Delay;
+
+    if (command == Command::VREFCA)
+        return tVrefCA_Delay;
+
+    if (command == Command::VREFCS)
+        return tVrefCS_Delay;
 
     SC_REPORT_FATAL("getExecutionTime",
                     "command not known or command doesn't have a fixed execution time");

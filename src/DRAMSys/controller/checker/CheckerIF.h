@@ -38,10 +38,19 @@
 
 #include "DRAMSys/controller/Command.h"
 
+#include <string>
 #include <systemc>
 
 namespace DRAMSys
 {
+
+inline void rejectDDR5ModeCommand(const char* checkerName, Command command)
+{
+    if (command.isModeRegisterOrMpcCommand())
+        SC_REPORT_FATAL(checkerName,
+                        ("Command not supported by this memory model: " + command.toString())
+                            .c_str());
+}
 
 class CheckerIF
 {

@@ -111,6 +111,56 @@ void sendUnsupportedCheck(const DRAMSys::CheckerDDR5& checker,
         checker.timeToSatisfyConstraints(DRAMSys::Command::REFDB, payload, 0));
 }
 
+void constructMemSpec(const DRAMUtils::MemSpec::MemSpecDDR5& raw)
+{
+    redirectStdoutToStderr();
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+    static_cast<void>(memSpec);
+}
+
+void sendAllBanksIdleViolation(const DRAMSys::MemSpecDDR5& memSpec,
+                               const DRAMSys::McConfig& mcConfig,
+                               const tlm::tlm_generic_payload& payload,
+                               DRAMSys::Command command)
+{
+    redirectStdoutToStderr();
+    DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+    checker.insert(DRAMSys::Command::ACT, payload, 0);
+    checker.insert(command, payload, 0);
+}
+
+void sendPartialPrechargeViolation(const DRAMSys::MemSpecDDR5& memSpec,
+                                   const DRAMSys::McConfig& mcConfig,
+                                   const tlm::tlm_generic_payload& bank0,
+                                   const tlm::tlm_generic_payload& bank1)
+{
+    redirectStdoutToStderr();
+    DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+    checker.insert(DRAMSys::Command::ACT, bank0, 0);
+    checker.insert(DRAMSys::Command::ACT, bank1, 0);
+    checker.insert(DRAMSys::Command::PREPB, bank0, 0);
+    checker.insert(DRAMSys::Command::MRW, bank1, 0);
+}
+
+void sendUnsupportedMpcInsert(const DRAMSys::MemSpecDDR5& memSpec,
+                              const DRAMSys::McConfig& mcConfig,
+                              const tlm::tlm_generic_payload& payload)
+{
+    redirectStdoutToStderr();
+    DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+    checker.insert(DRAMSys::Command(DRAMSys::Command::MPC, 0x0D), payload, 0);
+}
+
+void sendUnsupportedMpcCheck(const DRAMSys::MemSpecDDR5& memSpec,
+                             const DRAMSys::McConfig& mcConfig,
+                             const tlm::tlm_generic_payload& payload)
+{
+    redirectStdoutToStderr();
+    DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+    static_cast<void>(checker.timeToSatisfyConstraints(
+        DRAMSys::Command(DRAMSys::Command::MPC, 0x90), payload, 0));
+}
+
 struct PowerStats
 {
     double totalEnergy = 0.0;
@@ -239,6 +289,17 @@ TEST(DDR5MemSpec, Timing)
     EXPECT_EQ(memSpec.tRFCsb, memSpec.tCK * 312.0);
     EXPECT_EQ(memSpec.tPPD, memSpec.tCK * 2.0);
     EXPECT_EQ(memSpec.tCSL, memSpec.tCK * 24.0);
+    EXPECT_EQ(memSpec.tMRR, memSpec.tCK * 34.0);
+    EXPECT_EQ(memSpec.tMRR_p, memSpec.tCK * 8.0);
+    EXPECT_EQ(memSpec.tMRW, memSpec.tCK * 12.0);
+    EXPECT_EQ(memSpec.tMRD, memSpec.tCK * 34.0);
+    EXPECT_EQ(memSpec.tDFE, memSpec.tCK * 192.0);
+    EXPECT_EQ(memSpec.tMPC_Delay, memSpec.tCK * 34.0);
+    EXPECT_EQ(memSpec.tMPC_CS, memSpec.tCK * 4.0);
+    EXPECT_EQ(memSpec.tVrefCA_Delay, memSpec.tCK * 34.0);
+    EXPECT_EQ(memSpec.tVrefCS_Delay, memSpec.tCK * 34.0);
+    EXPECT_EQ(memSpec.tZQCAL, memSpec.tCK * 2400.0);
+    EXPECT_EQ(memSpec.tZQLAT, memSpec.tCK * 72.0);
     EXPECT_EQ(memSpec.tXS, memSpec.tCK * 708.0);
     EXPECT_EQ(memSpec.tXS_DLL, memSpec.tCK * 1536.0);
     EXPECT_EQ(memSpec.tREFI, memSpec.tCK * 9360.0);
@@ -265,6 +326,11 @@ TEST(DDR5MemSpec, Timing)
     EXPECT_EQ(memSpec.getExecutionTime(DRAMSys::Command::REFSB, payload), memSpec.tRFCsb);
     EXPECT_EQ(memSpec.getExecutionTime(DRAMSys::Command::RFMAB, payload), memSpec.tRFC);
     EXPECT_EQ(memSpec.getExecutionTime(DRAMSys::Command::RFMSB, payload), memSpec.tRFCsb);
+    EXPECT_EQ(memSpec.getExecutionTime(DRAMSys::Command::MRR, payload), memSpec.tRL + tBurst);
+    EXPECT_EQ(memSpec.getExecutionTime(DRAMSys::Command::MRW, payload), memSpec.tMRD);
+    EXPECT_EQ(memSpec.getExecutionTime(DRAMSys::Command::MPC, payload), memSpec.tMPC_Delay);
+    EXPECT_EQ(memSpec.getExecutionTime(DRAMSys::Command::VREFCA, payload), memSpec.tVrefCA_Delay);
+    EXPECT_EQ(memSpec.getExecutionTime(DRAMSys::Command::VREFCS, payload), memSpec.tVrefCS_Delay);
 
     const auto readStrobe = memSpec.getIntervalOnDataStrobe(DRAMSys::Command::RD, payload);
     EXPECT_EQ(readStrobe.start, memSpec.tRL);
@@ -272,6 +338,49 @@ TEST(DDR5MemSpec, Timing)
     const auto writeStrobe = memSpec.getIntervalOnDataStrobe(DRAMSys::Command::WR, payload);
     EXPECT_EQ(writeStrobe.start, memSpec.tWL);
     EXPECT_EQ(writeStrobe.end, memSpec.tWL + tBurst);
+}
+
+TEST(DDR5MemSpec, ModeCommandClassification)
+{
+    EXPECT_TRUE(DRAMSys::Command::isSupportedMpcOpcode(DRAMSys::Command::MPC_CSTMN));
+    EXPECT_TRUE(DRAMSys::Command::isSupportedMpcOpcode(DRAMSys::Command::MPC_ZQCST));
+    EXPECT_TRUE(DRAMSys::Command::isSupportedMpcOpcode(DRAMSys::Command::MPC_ZQCLH));
+    EXPECT_TRUE(DRAMSys::Command::isSupportedMpcOpcode(DRAMSys::Command::MPC_SET1N));
+    EXPECT_TRUE(DRAMSys::Command::isSupportedMpcOpcode(DRAMSys::Command::MPC_CONFIGTDLLK_FIRST));
+    EXPECT_TRUE(DRAMSys::Command::isSupportedMpcOpcode(DRAMSys::Command::MPC_CSGEARDOWN));
+    EXPECT_FALSE(DRAMSys::Command::isSupportedMpcOpcode(0x0D));
+    EXPECT_FALSE(DRAMSys::Command::isSupportedMpcOpcode(0x90));
+
+    EXPECT_TRUE(DRAMSys::Command::mpcRequiresAllBanksIdle(DRAMSys::Command::MPC_CSTMN));
+    EXPECT_TRUE(DRAMSys::Command::mpcRequiresAllBanksIdle(DRAMSys::Command::MPC_CSTMX));
+    EXPECT_TRUE(DRAMSys::Command::mpcRequiresAllBanksIdle(DRAMSys::Command::MPC_CATM));
+    EXPECT_TRUE(DRAMSys::Command::mpcRequiresAllBanksIdle(DRAMSys::Command::MPC_DLL_RESET));
+    EXPECT_TRUE(DRAMSys::Command::mpcRequiresAllBanksIdle(DRAMSys::Command::MPC_REFRTTAP));
+    EXPECT_TRUE(DRAMSys::Command::mpcRequiresAllBanksIdle(DRAMSys::Command::MPC_PDAENPE));
+    EXPECT_TRUE(DRAMSys::Command::mpcRequiresAllBanksIdle(
+        DRAMSys::Command::MPC_DQSRTTPARK_FIRST));
+    EXPECT_TRUE(DRAMSys::Command::mpcRequiresAllBanksIdle(DRAMSys::Command::MPC_CSGEARDOWN));
+
+    EXPECT_FALSE(DRAMSys::Command::mpcRequiresAllBanksIdle(DRAMSys::Command::MPC_ZQCST));
+    EXPECT_FALSE(DRAMSys::Command::mpcRequiresAllBanksIdle(DRAMSys::Command::MPC_ZQCLH));
+    EXPECT_FALSE(DRAMSys::Command::mpcRequiresAllBanksIdle(DRAMSys::Command::MPC_DQSOSCSP));
+    EXPECT_FALSE(DRAMSys::Command::mpcRequiresAllBanksIdle(DRAMSys::Command::MPC_SET1N));
+    EXPECT_FALSE(DRAMSys::Command::mpcRequiresAllBanksIdle(DRAMSys::Command::MPC_SET2N));
+    EXPECT_FALSE(DRAMSys::Command::mpcRequiresAllBanksIdle(DRAMSys::Command::MPC_RTTCKA_FIRST));
+    EXPECT_FALSE(
+        DRAMSys::Command::mpcRequiresAllBanksIdle(DRAMSys::Command::MPC_CONFIGTDLLK_FIRST));
+
+    EXPECT_TRUE(DRAMSys::Command::isDfeModeRegister(0x70));
+    EXPECT_TRUE(DRAMSys::Command::isDfeModeRegister(0xF8));
+    EXPECT_FALSE(DRAMSys::Command::isDfeModeRegister(0x6F));
+    EXPECT_FALSE(DRAMSys::Command::isDfeModeRegister(0xF9));
+
+    const DRAMSys::Command mrr(DRAMSys::Command::MRR, 31);
+    EXPECT_EQ(mrr.toString(), "MRR");
+    EXPECT_TRUE(mrr.isModeRegisterOrMpcCommand());
+    EXPECT_TRUE(mrr.isRankCommand());
+    EXPECT_FALSE(mrr.isRasCommand());
+    EXPECT_FALSE(DRAMSys::Command(DRAMSys::Command::ACT).isModeRegisterOrMpcCommand());
 }
 
 TEST(DDR5MemSpec, MaskedWrite)
@@ -404,6 +513,62 @@ TEST_F(DDR5DeathTest, UnsupportedConfigStops)
     refreshManagement.RefreshManagement = true;
     EXPECT_DEATH(constructChecker(zeroRaaMemSpec, refreshManagement),
                  "requires nonzero RAAIMT, RAAMMT, and RAADEC");
+
+    auto badMpcCs = raw;
+    badMpcCs.memtimingspec.MPC_CS = 9;
+    EXPECT_DEATH(constructMemSpec(badMpcCs), "MPC_CS must be between 3.5 and 8 nCK");
+}
+
+TEST_F(DDR5DeathTest, ModeCommandsRequireAllBanksIdle)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+    const DRAMSys::McConfig mcConfig(defaultMcConfig(), memSpec.tCK);
+    tlm::tlm_generic_payload bank0;
+    setPayloadBank(bank0, 0);
+
+    for (const auto command : {DRAMSys::Command::MRR,
+                               DRAMSys::Command::MRW,
+                               DRAMSys::Command::VREFCA,
+                               DRAMSys::Command::VREFCS})
+        EXPECT_DEATH(sendAllBanksIdleViolation(memSpec, mcConfig, bank0, command),
+                     "Command requires all banks idle");
+
+    for (const auto opcode : {DRAMSys::Command::MPC_CSTMN,
+                              DRAMSys::Command::MPC_CSTMX,
+                              DRAMSys::Command::MPC_CATM,
+                              DRAMSys::Command::MPC_DLL_RESET,
+                              DRAMSys::Command::MPC_PDAENPE,
+                              DRAMSys::Command::MPC_REFRTTAP})
+    {
+        const DRAMSys::Command mpc(DRAMSys::Command::MPC, opcode);
+        EXPECT_DEATH(sendAllBanksIdleViolation(memSpec, mcConfig, bank0, mpc),
+                     "Command requires all banks idle");
+    }
+
+    tlm::tlm_generic_payload bank1;
+    setPayloadBank(bank1, 1);
+    EXPECT_DEATH(sendPartialPrechargeViolation(memSpec, mcConfig, bank0, bank1),
+                 "Command requires all banks idle");
+}
+
+TEST_F(DDR5DeathTest, UnsupportedMpcOpcodeStops)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+    const DRAMSys::McConfig mcConfig(defaultMcConfig(), memSpec.tCK);
+    tlm::tlm_generic_payload payload;
+
+    EXPECT_DEATH(sendUnsupportedMpcInsert(memSpec, mcConfig, payload),
+                 "Unsupported MPC opcode");
+    EXPECT_DEATH(sendUnsupportedMpcCheck(memSpec, mcConfig, payload),
+                 "Unsupported MPC opcode");
 }
 
 TEST(DDR5Checker, SupportedRefreshAndPowerDownConfigs)
@@ -554,6 +719,17 @@ TEST(DDR5Checker, PowerDownConstraints)
                   memSpec.tXP);
         EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::SREFEN, payload, 0),
                   memSpec.tXP);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRR, payload, 0), memSpec.tXP);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRW, payload, 0), memSpec.tXP);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(
+                      DRAMSys::Command(DRAMSys::Command::MPC, DRAMSys::Command::MPC_CSTMN),
+                      payload,
+                      0),
+                  memSpec.tXP);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::VREFCA, payload, 0),
+                  memSpec.tXP);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::VREFCS, payload, 0),
+                  memSpec.tXP);
     }
     {
         DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
@@ -567,6 +743,17 @@ TEST(DDR5Checker, PowerDownConstraints)
         EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::REFAB, payload, 0),
                   memSpec.tXP);
         EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::SREFEN, payload, 0),
+                  memSpec.tXP);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRR, payload, 0), memSpec.tXP);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRW, payload, 0), memSpec.tXP);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(
+                      DRAMSys::Command(DRAMSys::Command::MPC, DRAMSys::Command::MPC_CSTMN),
+                      payload,
+                      0),
+                  memSpec.tXP);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::VREFCA, payload, 0),
+                  memSpec.tXP);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::VREFCS, payload, 0),
                   memSpec.tXP);
     }
     {
@@ -600,15 +787,29 @@ TEST(DDR5Checker, SelfRefreshExitConstraints)
                             DRAMSys::Command::RFMAB,
                             DRAMSys::Command::PDEA,
                             DRAMSys::Command::PDEP,
-                            DRAMSys::Command::SREFEN})
+                            DRAMSys::Command::SREFEN,
+                            DRAMSys::Command::MRW,
+                            DRAMSys::Command::VREFCA,
+                            DRAMSys::Command::VREFCS})
         EXPECT_EQ(checker.timeToSatisfyConstraints(next, payload, 0), memSpec.tXS);
     for (const auto next : {DRAMSys::Command::RD,
                             DRAMSys::Command::RDA,
                             DRAMSys::Command::WR,
                             DRAMSys::Command::MWR,
                             DRAMSys::Command::WRA,
-                            DRAMSys::Command::MWRA})
+                            DRAMSys::Command::MWRA,
+                            DRAMSys::Command::MRR})
         EXPECT_EQ(checker.timeToSatisfyConstraints(next, payload, 0), memSpec.tXS_DLL);
+    EXPECT_EQ(checker.timeToSatisfyConstraints(
+                  DRAMSys::Command(DRAMSys::Command::MPC, DRAMSys::Command::MPC_CSTMN),
+                  payload,
+                  0),
+              memSpec.tXS);
+    EXPECT_EQ(checker.timeToSatisfyConstraints(
+                  DRAMSys::Command(DRAMSys::Command::MPC, DRAMSys::Command::MPC_ZQCST),
+                  payload,
+                  0),
+              memSpec.tXS);
 }
 
 TEST(DDR5Checker, MultiRankConstraintsStayInTheirRank)
@@ -1047,6 +1248,391 @@ TEST(DDR5Checker, PrechargeToPrechargeConstraints)
                   memSpec.tPPD);
         EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::PREAB, otherBankGroup, 0),
                   memSpec.tPPD);
+    }
+}
+
+TEST(DDR5Checker, ModeRegisterReadWriteAndMpcDelays)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& original =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    auto tuned = original;
+    tuned.memtimingspec.MRR = 21;
+    tuned.memtimingspec.MRR_p = 7;
+    tuned.memtimingspec.MRW = 11;
+    tuned.memtimingspec.MRD = 29;
+    tuned.memtimingspec.MPC_Delay = 23;
+    tuned.memtimingspec.VrefCA_Delay = 17;
+    tuned.memtimingspec.VrefCS_Delay = 19;
+    DRAMSys::MemSpecDDR5 memSpec(tuned);
+    const DRAMSys::McConfig mcConfig(defaultMcConfig(), memSpec.tCK);
+    const sc_time tBurst = memSpec.tCK * 8.0;
+    const sc_time tRDPDEN = memSpec.tRL + tBurst + memSpec.tCK;
+    EXPECT_NE(memSpec.tMRR, memSpec.tMRR_p);
+    EXPECT_NE(memSpec.tMRW, memSpec.tMRD);
+    EXPECT_NE(memSpec.tMPC_Delay, memSpec.tMRD);
+    EXPECT_NE(memSpec.tVrefCA_Delay, memSpec.tVrefCS_Delay);
+
+    tlm::tlm_generic_payload payload;
+    setPayloadBank(payload, 0);
+    const DRAMSys::Command normalMrr(DRAMSys::Command::MRR);
+    const DRAMSys::Command trainingMrr(DRAMSys::Command::MRR,
+                                       DRAMSys::Command::kTrainingPatternModeRegister);
+    const DRAMSys::Command mpc(DRAMSys::Command::MPC, DRAMSys::Command::MPC_SET1N);
+    const DRAMSys::Command mpcOther(DRAMSys::Command::MPC, DRAMSys::Command::MPC_SET2N);
+
+    {
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(normalMrr, payload, 0);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(normalMrr, payload, 0), memSpec.tMRR);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(trainingMrr, payload, 0), memSpec.tMRR);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::ACT, payload, 0),
+                  memSpec.tMRD);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::RD, payload, 0),
+                  memSpec.tMRD);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRW, payload, 0), tRDPDEN);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(mpc, payload, 0), tRDPDEN);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::VREFCA, payload, 0),
+                  tRDPDEN);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::VREFCS, payload, 0),
+                  tRDPDEN);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::PDEA, payload, 0),
+                  tRDPDEN);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::PDEP, payload, 0),
+                  tRDPDEN);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::SREFEN, payload, 0),
+                  tRDPDEN);
+    }
+    {
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(trainingMrr, payload, 0);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(trainingMrr, payload, 0), memSpec.tMRR_p);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(normalMrr, payload, 0), memSpec.tMRR);
+    }
+    {
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(DRAMSys::Command::MRW, payload, 0);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRW, payload, 0),
+                  memSpec.tMRW);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(normalMrr, payload, 0), memSpec.tMRD);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::RD, payload, 0),
+                  memSpec.tMRD);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(mpc, payload, 0), memSpec.tMRD);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::VREFCA, payload, 0),
+                  memSpec.tMRD);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::ACT, payload, 0),
+                  memSpec.tMRD);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::PDEA, payload, 0),
+                  memSpec.tMRD);
+    }
+    {
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(mpc, payload, 0);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::ACT, payload, 0),
+                  memSpec.tMPC_Delay);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::RD, payload, 0),
+                  memSpec.tMPC_Delay);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(normalMrr, payload, 0), memSpec.tMPC_Delay);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRW, payload, 0),
+                  memSpec.tMPC_Delay);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(mpcOther, payload, 0), memSpec.tMPC_Delay);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::VREFCA, payload, 0),
+                  memSpec.tMPC_Delay);
+    }
+    {
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(DRAMSys::Command::VREFCA, payload, 0);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::ACT, payload, 0),
+                  memSpec.tVrefCA_Delay);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(normalMrr, payload, 0),
+                  memSpec.tVrefCA_Delay);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRW, payload, 0),
+                  memSpec.tVrefCA_Delay);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(mpc, payload, 0), memSpec.tVrefCA_Delay);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::VREFCS, payload, 0),
+                  memSpec.tVrefCA_Delay);
+    }
+    {
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(DRAMSys::Command::VREFCS, payload, 0);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::ACT, payload, 0),
+                  memSpec.tVrefCS_Delay);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::VREFCA, payload, 0),
+                  memSpec.tVrefCS_Delay);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(normalMrr, payload, 0),
+                  memSpec.tVrefCS_Delay);
+    }
+}
+
+TEST(DDR5Checker, DfeModeRegisterWriteConstraints)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+    const DRAMSys::McConfig mcConfig(defaultMcConfig(), memSpec.tCK);
+    EXPECT_GT(memSpec.tDFE, memSpec.tMRD);
+
+    tlm::tlm_generic_payload payload;
+    setPayloadBank(payload, 0);
+    for (const uint8_t address : {DRAMSys::Command::kDfeModeRegisterFirst,
+                                  DRAMSys::Command::kDfeModeRegisterLast})
+    {
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(DRAMSys::Command(DRAMSys::Command::MRW, address), payload, 0);
+        for (const auto next : {DRAMSys::Command::RD,
+                                DRAMSys::Command::RDA,
+                                DRAMSys::Command::WR,
+                                DRAMSys::Command::MWR,
+                                DRAMSys::Command::WRA,
+                                DRAMSys::Command::MWRA})
+            EXPECT_EQ(checker.timeToSatisfyConstraints(next, payload, 0), memSpec.tDFE);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::ACT, payload, 0),
+                  memSpec.tMRD);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRR, payload, 0),
+                  memSpec.tMRD);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRW, payload, 0),
+                  memSpec.tMRW);
+    }
+    for (const uint8_t address : {uint8_t{0x00}, uint8_t{0x6F}, uint8_t{0xF9}})
+    {
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(DRAMSys::Command(DRAMSys::Command::MRW, address), payload, 0);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::RD, payload, 0),
+                  memSpec.tMRD);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::WR, payload, 0),
+                  memSpec.tMRD);
+    }
+}
+
+TEST(DDR5Checker, ReadWriteAndRefreshToModeCommandConstraints)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+    const DRAMSys::McConfig mcConfig(defaultMcConfig(), memSpec.tCK);
+    const sc_time tBurst = memSpec.tCK * 8.0;
+    const sc_time tRDAACT = memSpec.tRTP + memSpec.tRP;
+    const sc_time tWRAACT = (memSpec.tWL + tBurst + memSpec.tWR) + memSpec.tRP;
+    const DRAMSys::Command idleMpc(DRAMSys::Command::MPC, DRAMSys::Command::MPC_CSTMN);
+    const DRAMSys::Command zqStart(DRAMSys::Command::MPC, DRAMSys::Command::MPC_ZQCST);
+
+    tlm::tlm_generic_payload payload;
+    setPayloadBank(payload, 0);
+    auto expectModeTargets = [&](DRAMSys::CheckerDDR5& checker, const sc_time& expected)
+    {
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRR, payload, 0), expected);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRW, payload, 0), expected);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(idleMpc, payload, 0), expected);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::VREFCA, payload, 0),
+                  expected);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::VREFCS, payload, 0),
+                  expected);
+    };
+
+    for (const auto command : {DRAMSys::Command::RD, DRAMSys::Command::RDA})
+    {
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(command, payload, 0);
+        expectModeTargets(checker, tRDAACT);
+    }
+    for (const auto command : {DRAMSys::Command::WR,
+                               DRAMSys::Command::MWR,
+                               DRAMSys::Command::WRA,
+                               DRAMSys::Command::MWRA})
+    {
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(command, payload, 0);
+        expectModeTargets(checker, tWRAACT);
+    }
+    for (const auto command : {DRAMSys::Command::PREPB,
+                               DRAMSys::Command::PRESB,
+                               DRAMSys::Command::PREAB})
+    {
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(command, payload, 0);
+        expectModeTargets(checker, memSpec.tRP);
+        // Two-cycle command bus dominates the 1 tCK precharge-to-ZQCST delay.
+        EXPECT_EQ(checker.timeToSatisfyConstraints(zqStart, payload, 0),
+                  memSpec.getCommandLength(command));
+        EXPECT_LT(memSpec.tCK, memSpec.tRP);
+    }
+    for (const auto command : {DRAMSys::Command::REFAB, DRAMSys::Command::RFMAB})
+    {
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(command, payload, 0);
+        expectModeTargets(checker, memSpec.tRFC);
+    }
+    for (const auto command : {DRAMSys::Command::REFSB, DRAMSys::Command::RFMSB})
+    {
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(command, payload, 0);
+        expectModeTargets(checker, memSpec.tRFCsb);
+    }
+}
+
+TEST(DDR5Checker, ZqCalibrationConstraints)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+    const DRAMSys::McConfig mcConfig(defaultMcConfig(), memSpec.tCK);
+    const DRAMSys::Command zqStart(DRAMSys::Command::MPC, DRAMSys::Command::MPC_ZQCST);
+    const DRAMSys::Command zqLatch(DRAMSys::Command::MPC, DRAMSys::Command::MPC_ZQCLH);
+    EXPECT_GT(memSpec.tZQCAL, memSpec.tZQLAT);
+    EXPECT_GT(memSpec.tZQLAT, memSpec.tMPC_Delay);
+
+    tlm::tlm_generic_payload payload;
+    setPayloadBank(payload, 0);
+    {
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(DRAMSys::Command::ACT, payload, 0);
+        // Calibration start is allowed while banks are active.
+        checker.insert(zqStart, payload, 0);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(zqStart, payload, 0), memSpec.tZQCAL);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(zqLatch, payload, 0), memSpec.tZQCAL);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRR, payload, 0),
+                  memSpec.tMPC_Delay);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRW, payload, 0),
+                  memSpec.tMPC_Delay);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::VREFCA, payload, 0),
+                  memSpec.tMPC_Delay);
+    }
+    {
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(DRAMSys::Command::ACT, payload, 0);
+        // Calibration latch is allowed while banks are active.
+        checker.insert(zqLatch, payload, 0);
+        for (const auto next : {DRAMSys::Command::RD,
+                                DRAMSys::Command::MRR,
+                                DRAMSys::Command::MRW,
+                                DRAMSys::Command::VREFCA,
+                                DRAMSys::Command::VREFCS})
+            EXPECT_EQ(checker.timeToSatisfyConstraints(next, payload, 0), memSpec.tZQLAT);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(zqStart, payload, 0), memSpec.tZQLAT);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(zqLatch, payload, 0), memSpec.tZQLAT);
+    }
+}
+
+TEST(DDR5Checker, TrainingModeAndMpcOpcodeConstraints)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+    const DRAMSys::McConfig mcConfig(defaultMcConfig(), memSpec.tCK);
+
+    tlm::tlm_generic_payload payload;
+    setPayloadBank(payload, 0);
+    const std::array<DRAMSys::Command::MpcOpcode, 6> independentOpcodes = {
+        DRAMSys::Command::MPC_DQSOSCSP,
+        DRAMSys::Command::MPC_DQSOSCST,
+        DRAMSys::Command::MPC_SET1N,
+        DRAMSys::Command::MPC_SET2N,
+        DRAMSys::Command::MPC_RTTCKA_FIRST,
+        DRAMSys::Command::MPC_CONFIGTDLLK_FIRST};
+    for (const auto opcode : independentOpcodes)
+    {
+        const DRAMSys::Command mpc(DRAMSys::Command::MPC, opcode);
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(DRAMSys::Command::ACT, payload, 0);
+        // 1N/2N, DQS oscillator, RTT, and tDLLK MPC opcodes do not need idle banks.
+        checker.insert(mpc, payload, 0);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRR, payload, 0),
+                  memSpec.tMPC_Delay);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRW, payload, 0),
+                  memSpec.tMPC_Delay);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::VREFCA, payload, 0),
+                  memSpec.tMPC_Delay);
+    }
+
+    const std::array<DRAMSys::Command::MpcOpcode, 13> idleOpcodes = {
+        DRAMSys::Command::MPC_CSTMN,
+        DRAMSys::Command::MPC_CSTMX,
+        DRAMSys::Command::MPC_CATM,
+        DRAMSys::Command::MPC_DLL_RESET,
+        DRAMSys::Command::MPC_PDAENPX,
+        DRAMSys::Command::MPC_PDAENPE,
+        DRAMSys::Command::MPC_ECS,
+        DRAMSys::Command::MPC_REFRTTAP,
+        DRAMSys::Command::MPC_DQSRTTPARK_FIRST,
+        DRAMSys::Command::MPC_RTTPARK_FIRST,
+        DRAMSys::Command::MPC_PDAENID_FIRST,
+        DRAMSys::Command::MPC_PDASLID_FIRST,
+        DRAMSys::Command::MPC_CSGEARDOWN};
+    for (const auto opcode : idleOpcodes)
+    {
+        const DRAMSys::Command mpc(DRAMSys::Command::MPC, opcode);
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(mpc, payload, 0);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRR, payload, 0),
+                  memSpec.tMPC_Delay);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRW, payload, 0),
+                  memSpec.tMPC_Delay);
+    }
+}
+
+TEST(DDR5Checker, AllBanksIdleTrackingAndRankIsolation)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+    const DRAMSys::McConfig mcConfig(defaultMcConfig(), memSpec.tCK);
+
+    auto twoRankVariant = parseDDR5MemSpec(kTwoRankMemSpecPath);
+    ASSERT_TRUE(twoRankVariant.has_value());
+    const auto& twoRankRaw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(twoRankVariant->getVariant());
+    DRAMSys::MemSpecDDR5 twoRankSpec(twoRankRaw);
+    const DRAMSys::McConfig twoRankConfig(defaultMcConfig(), twoRankSpec.tCK);
+
+    tlm::tlm_generic_payload rank0Bank0;
+    setPayloadRankBank(rank0Bank0, 0, 0);
+    tlm::tlm_generic_payload rank1Bank0;
+    setPayloadRankBank(rank1Bank0, 1, 0);
+    {
+        DRAMSys::CheckerDDR5 checker(twoRankSpec, twoRankConfig);
+        checker.insert(DRAMSys::Command::ACT, rank0Bank0, 0);
+        // An active bank in rank 0 must not block mode commands in rank 1.
+        checker.insert(DRAMSys::Command::MRW, rank1Bank0, 0);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRR, rank1Bank0, 0),
+                  twoRankSpec.tMRD);
+    }
+
+    tlm::tlm_generic_payload bank0;
+    setPayloadBank(bank0, 0);
+    for (const auto closeCommand : {DRAMSys::Command::PREPB,
+                                    DRAMSys::Command::PRESB,
+                                    DRAMSys::Command::PREAB,
+                                    DRAMSys::Command::RDA,
+                                    DRAMSys::Command::WRA,
+                                    DRAMSys::Command::MWRA})
+    {
+        DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+        checker.insert(DRAMSys::Command::ACT, bank0, 0);
+        checker.insert(closeCommand, bank0, 0);
+        checker.insert(DRAMSys::Command::MRW, bank0, 0);
+        const sc_time tBurst = memSpec.tCK * 8.0;
+        sc_time expectedMrrDelay = memSpec.tMRD;
+        if (closeCommand == DRAMSys::Command::RDA)
+            expectedMrrDelay = std::max(expectedMrrDelay, memSpec.tRTP + memSpec.tRP);
+        else if (closeCommand == DRAMSys::Command::WRA ||
+                 closeCommand == DRAMSys::Command::MWRA)
+            expectedMrrDelay = std::max(
+                expectedMrrDelay, memSpec.tWL + tBurst + memSpec.tWR + memSpec.tRP);
+        else
+            expectedMrrDelay = std::max(expectedMrrDelay, memSpec.tRP);
+        EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRR, bank0, 0),
+                  expectedMrrDelay);
     }
 }
 
