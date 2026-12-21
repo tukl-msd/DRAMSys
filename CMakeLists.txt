@@ -145,9 +145,11 @@ if (DRAMSYS_USE_FETCH_CONTENT_DRAMPOWER)
     if (DRAMSYS_INSTALL)
         set(DRAMPOWER_INSTALL ON)
     endif()
+    # Pinned to v6.3.1 plus the DDR5 SREFEX command-bus pattern; return to the
+    # upstream tag after a DRAMPower release includes it.
     FetchContent_Declare(
         DRAMPower
-        URL "https://github.com/tukl-msd/DRAMPower/archive/refs/tags/v6.3.1.tar.gz"
+        URL "https://github.com/kubeworkz/DRAMPower/archive/f96b253b831cb11c63340cfb7a8a10fc62b121b3.tar.gz"
         OVERRIDE_FIND_PACKAGE
     )
     FetchContent_MakeAvailable(DRAMPower)

@@ -595,9 +595,6 @@ TEST_F(DDR5SimulationTest, SelfRefreshInStaggeredPowerDown)
     config.mcconfig.PagePolicy = DRAMSys::Config::PagePolicyType::Closed;
     config.mcconfig.PowerDownPolicy = DRAMSys::Config::PowerDownPolicyType::Staggered;
     config.mcconfig.RefreshPolicy = DRAMSys::Config::RefreshPolicyType::SameBank;
-    // DRAMPower 6.3.1 has no DDR5 SREFEX command-bus pattern, so power analysis cannot handle
-    // self-refresh exit.
-    config.simconfig.PowerAnalysis = false;
     config.simconfig.DatabaseRecording = true;
     config.simulationid = "ddr5-self-refresh";
     {
