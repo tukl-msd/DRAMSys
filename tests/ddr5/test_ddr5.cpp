@@ -13,6 +13,7 @@
 #include <array>
 #include <iostream>
 #include <optional>
+#include <string>
 
 // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
 
@@ -78,6 +79,21 @@ void sendUnsupportedCheck(const DRAMSys::CheckerDDR5& checker,
 }
 
 } // namespace
+
+class DDR5DeathTest : public testing::Test
+{
+protected:
+    void SetUp() override
+    {
+        savedStyle = ::testing::FLAGS_gtest_death_test_style;
+        // Forked death tests hang after SystemC simulation tests.
+        ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    }
+
+    void TearDown() override { ::testing::FLAGS_gtest_death_test_style = savedStyle; }
+
+    std::string savedStyle;
+};
 
 TEST(DDR5MemSpec, Architecture)
 {
@@ -203,7 +219,7 @@ TEST(DDR5Checker, ConstraintsAfterRead)
               memSpec.getCommandLength(DRAMSys::Command::RD));
 }
 
-TEST(DDR5Checker, UnsupportedCommandsStop)
+TEST_F(DDR5DeathTest, UnsupportedCommandsStop)
 {
     auto variant = parseDDR5MemSpec();
     ASSERT_TRUE(variant.has_value());
@@ -220,7 +236,7 @@ TEST(DDR5Checker, UnsupportedCommandsStop)
                  "Command not supported by the minimal DDR5 model: RFMAB");
 }
 
-TEST(DDR5Checker, UnsupportedConfigStops)
+TEST_F(DDR5DeathTest, UnsupportedConfigStops)
 {
     auto variant = parseDDR5MemSpec();
     ASSERT_TRUE(variant.has_value());
