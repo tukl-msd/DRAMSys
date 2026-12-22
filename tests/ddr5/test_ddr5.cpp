@@ -4144,4 +4144,90 @@ TEST_F(DDR5SimulationTest, ControllerModeRegisterReadTimingAndResponse)
     std::filesystem::remove(databasePath);
 }
 
+TEST_F(DDR5SimulationTest, ControllerModeRegisterReadStrictCmdMux)
+{
+    using sc_core::SC_NS;
+    using sc_core::SC_US;
+    using sc_core::sc_time;
+
+    constexpr const char* databasePath = "ddr5-mrr-strict.tdb";
+    std::filesystem::remove(databasePath);
+
+    DRAMSys::Config::Configuration config = DRAMSys::Config::from_path("ddr5/config.json");
+    config.mcconfig.CmdMux = DRAMSys::Config::CmdMuxType::Strict;
+    config.mcconfig.RefreshPolicy = DRAMSys::Config::RefreshPolicyType::NoRefresh;
+    config.mcconfig.PowerDownPolicy = DRAMSys::Config::PowerDownPolicyType::NoPowerDown;
+    config.mcconfig.RefreshManagement = false;
+    config.simconfig.DatabaseRecording = true;
+    config.simconfig.PowerAnalysis = false;
+    config.simulationid = "ddr5-mrr-strict";
+
+    const sc_time limit(2, SC_US);
+    {
+        DRAMSys::DRAMSys dramsys("DDR5MrrStrictSimulation", config);
+        DRAMSys::PhysicalStorage storage(dramsys.memorySize());
+        dramsys.setBackingStore(storage.data());
+        DRAMSys::MemoryManager memoryManager(true);
+        Ddr5SequenceInitiator initiator("initiator", memoryManager);
+        initiator.iSocket.bind(dramsys.tSocket);
+
+        Ddr5InitiatorRequest mrr;
+        mrr.startTime = sc_time(0, SC_NS);
+        mrr.modeRegisterRead = true;
+        mrr.modeRegister = 0;
+        initiator.append(mrr);
+
+        Ddr5InitiatorRequest read;
+        read.startTime = sc_time(500, SC_NS);
+        initiator.append(read);
+
+        sc_core::sc_start(limit);
+        EXPECT_TRUE(initiator.completed);
+        EXPECT_TRUE(initiator.allOk);
+        EXPECT_EQ(initiator.responseTimes.size(), 2U);
+        EXPECT_LT(sc_core::sc_time_stamp(), limit);
+    }
+
+    sqlite3* db = nullptr;
+    ASSERT_EQ(sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+    auto query = [&](const std::string& sql)
+    {
+        std::vector<std::pair<int, long long>> rows;
+        sqlite3_stmt* statement = nullptr;
+        EXPECT_EQ(sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr), SQLITE_OK);
+        while (statement != nullptr && sqlite3_step(statement) == SQLITE_ROW)
+        {
+            rows.emplace_back(sqlite3_column_int(statement, 0),
+                              sqlite3_column_int64(statement, 1));
+        }
+        sqlite3_finalize(statement);
+        return rows;
+    };
+
+    const auto mrrCount = query(
+        "SELECT COUNT(*), 0 FROM command_strobes cs "
+        "JOIN commands c ON c.id = cs.command_id WHERE c.name = 'MRR'");
+    ASSERT_EQ(mrrCount.size(), 1U);
+    EXPECT_EQ(mrrCount[0].first, 1);
+
+    const auto readCount = query(
+        "SELECT COUNT(*), 0 FROM command_strobes cs "
+        "JOIN commands c ON c.id = cs.command_id WHERE c.name = 'RD'");
+    ASSERT_EQ(readCount.size(), 1U);
+    EXPECT_EQ(readCount[0].first, 1);
+
+    const auto ordered = query(
+        "SELECT COUNT(*), 0 FROM command_strobes mrr_cs "
+        "JOIN commands mrr_cmd ON mrr_cmd.id = mrr_cs.command_id "
+        "JOIN command_strobes rd_cs ON rd_cs.id != mrr_cs.id "
+        "JOIN commands rd_cmd ON rd_cmd.id = rd_cs.command_id "
+        "WHERE mrr_cmd.name = 'MRR' AND rd_cmd.name = 'RD' "
+        "AND mrr_cs.begin < rd_cs.begin");
+    ASSERT_EQ(ordered.size(), 1U);
+    EXPECT_EQ(ordered[0].first, 1);
+
+    sqlite3_close(db);
+    std::filesystem::remove(databasePath);
+}
+
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
