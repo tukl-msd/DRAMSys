@@ -24,6 +24,7 @@
 #include <array>
 #include <filesystem>
 #include <iostream>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -138,6 +139,7 @@ struct BlockingDDR5Initiator : sc_core::sc_module
     tlm_utils::simple_initiator_socket<BlockingDDR5Initiator> iSocket;
     std::array<sc_core::sc_time, 2> writeDelays{};
     std::array<sc_core::sc_time, 2> readDelays{};
+    std::array<sc_core::sc_time, 2> mrrDelays{};
 
     explicit BlockingDDR5Initiator(sc_core::sc_module_name const& name) :
         sc_core::sc_module(name)
@@ -169,8 +171,134 @@ private:
             delay = sc_core::SC_ZERO_TIME;
             iSocket->b_transport(read, delay);
             readDelays[rank] = delay;
+
+            tlm::tlm_generic_payload mrr;
+            mrr.set_command(tlm::TLM_READ_COMMAND);
+            mrr.set_address(addresses[rank]);
+            mrr.set_data_length(sizeof(data));
+            mrr.set_data_ptr(reinterpret_cast<unsigned char*>(data.data()));
+            DRAMSys::CommandExtension mrrExt{DRAMSys::Command(DRAMSys::Command::MRR, 0),
+                                              DRAMSys::Channel(0)};
+            mrr.set_extension<DRAMSys::CommandExtension>(&mrrExt);
+            delay = sc_core::SC_ZERO_TIME;
+            iSocket->b_transport(mrr, delay);
+            mrr.clear_extension<DRAMSys::CommandExtension>();
+            mrrDelays[rank] = delay;
         }
         sc_core::sc_stop();
+    }
+};
+
+struct Ddr5InitiatorRequest
+{
+    sc_core::sc_time startTime = sc_core::SC_ZERO_TIME;
+    bool modeRegisterRead = false;
+    bool write = false;
+    uint64_t address = 0;
+    uint8_t modeRegister = 0;
+    std::array<unsigned char, 64> data{};
+};
+
+class Ddr5SequenceInitiator : public sc_core::sc_module
+{
+public:
+    tlm_utils::simple_initiator_socket<Ddr5SequenceInitiator> iSocket;
+    std::vector<sc_core::sc_time> responseTimes;
+    bool completed = false;
+    bool allOk = true;
+
+    Ddr5SequenceInitiator(sc_core::sc_module_name const& name,
+                          DRAMSys::MemoryManager& memoryManager) :
+        sc_core::sc_module(name),
+        peq("peq", this, &Ddr5SequenceInitiator::peqCallback),
+        memoryManager(memoryManager)
+    {
+        iSocket.register_nb_transport_bw(this,
+                                         &Ddr5SequenceInitiator::nb_transport_bw);
+        SC_THREAD(run);
+    }
+
+    void append(Ddr5InitiatorRequest request)
+    {
+        requests.emplace_back(std::move(request));
+    }
+
+private:
+    tlm_utils::peq_with_cb_and_phase<Ddr5SequenceInitiator> peq;
+    DRAMSys::MemoryManager& memoryManager;
+    std::vector<Ddr5InitiatorRequest> requests;
+    tlm::tlm_generic_payload* payload = nullptr;
+    std::unique_ptr<DRAMSys::CommandExtension> commandExt;
+    sc_core::sc_event responseEvent;
+
+    void run()
+    {
+        for (auto& request : requests)
+        {
+            if (request.startTime > sc_core::sc_time_stamp())
+                wait(request.startTime - sc_core::sc_time_stamp());
+
+            payload = memoryManager.allocate(request.data.size());
+            payload->acquire();
+            payload->set_command(request.write ? tlm::TLM_WRITE_COMMAND : tlm::TLM_READ_COMMAND);
+            payload->set_address(request.address);
+            payload->set_data_length(request.data.size());
+            payload->set_streaming_width(request.data.size());
+            payload->set_byte_enable_ptr(nullptr);
+            payload->set_dmi_allowed(false);
+            payload->set_response_status(tlm::TLM_INCOMPLETE_RESPONSE);
+            if (request.write)
+                std::copy(request.data.begin(), request.data.end(), payload->get_data_ptr());
+            if (request.modeRegisterRead)
+            {
+                commandExt = std::make_unique<DRAMSys::CommandExtension>(
+                    DRAMSys::Command(DRAMSys::Command::MRR, request.modeRegister),
+                    DRAMSys::Channel(0));
+                payload->set_extension<DRAMSys::CommandExtension>(commandExt.get());
+            }
+
+            tlm::tlm_phase phase = tlm::BEGIN_REQ;
+            sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
+            const tlm::tlm_sync_enum sync = iSocket->nb_transport_fw(*payload, phase, delay);
+            if (sync == tlm::TLM_UPDATED)
+                peq.notify(*payload, phase, delay);
+            else if (sync == tlm::TLM_COMPLETED)
+                finishRequest();
+            wait(responseEvent);
+            responseTimes.push_back(sc_core::sc_time_stamp());
+        }
+        completed = true;
+        sc_core::sc_stop();
+    }
+
+    void finishRequest()
+    {
+        if (payload->is_response_error())
+            allOk = false;
+        payload->clear_extension<DRAMSys::CommandExtension>();
+        commandExt.reset();
+        payload->release();
+        payload = nullptr;
+        responseEvent.notify();
+    }
+
+    tlm::tlm_sync_enum nb_transport_bw(tlm::tlm_generic_payload& trans,
+                                       tlm::tlm_phase& phase,
+                                       sc_core::sc_time& delay)
+    {
+        peq.notify(trans, phase, delay);
+        return tlm::TLM_ACCEPTED;
+    }
+
+    void peqCallback(tlm::tlm_generic_payload& trans, const tlm::tlm_phase& phase)
+    {
+        if (phase == tlm::BEGIN_RESP)
+        {
+            tlm::tlm_phase fwPhase = tlm::END_RESP;
+            sc_core::sc_time delay = sc_core::SC_ZERO_TIME;
+            iSocket->nb_transport_fw(trans, fwPhase, delay);
+            finishRequest();
+        }
     }
 };
 
@@ -3887,7 +4015,133 @@ TEST_F(DDR5SimulationTest, BlockingTransportAppliesPhyTiming)
                   mcConfig.blockingWriteDelay + memSpec.tPHYCA[dimm]);
         EXPECT_EQ(initiator.readDelays[rank],
                   mcConfig.blockingReadDelay + memSpec.tPHYCA[dimm] + memSpec.tPHYRead[dimm]);
+        EXPECT_EQ(initiator.mrrDelays[rank],
+                  mcConfig.blockingReadDelay + memSpec.tPHYCA[dimm] + memSpec.tPHYRead[dimm]);
     }
+}
+
+TEST_F(DDR5SimulationTest, ControllerModeRegisterReadTimingAndResponse)
+{
+    using sc_core::SC_NS;
+    using sc_core::SC_US;
+    using sc_core::sc_time;
+
+    constexpr const char* databasePath = "ddr5-mrr-controller.tdb";
+    std::filesystem::remove(databasePath);
+
+    DRAMSys::Config::Configuration config = DRAMSys::Config::from_path("ddr5/config.json");
+    auto& raw = std::get<DRAMUtils::MemSpec::MemSpecDDR5>(config.memspec.getVariant());
+    raw.memarchitecturespec.dimmType = "LRDIMM";
+    raw.memarchitecturespec.RCD_CAMode = "DDR";
+    raw.memtimingspec.RCD_LatencyAdder = {2};
+    raw.memtimingspec.DB_ReadLatency = 4;
+    raw.memtimingspec.DB_WriteLatency = 1;
+    raw.memtimingspec.PHY_CA_Latency = 4;
+    raw.memtimingspec.PHY_Read_Latency = 10;
+    raw.memtimingspec.PHY_Write_Latency = 6;
+    config.mcconfig.RefreshPolicy = DRAMSys::Config::RefreshPolicyType::NoRefresh;
+    config.mcconfig.PowerDownPolicy = DRAMSys::Config::PowerDownPolicyType::NoPowerDown;
+    config.mcconfig.RefreshManagement = false;
+    config.simconfig.DatabaseRecording = true;
+    config.simconfig.PowerAnalysis = false;
+    config.simulationid = "ddr5-mrr-controller";
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+
+    const sc_time limit(2, SC_US);
+    {
+        DRAMSys::DRAMSys dramsys("DDR5MrrControllerSimulation", config);
+        DRAMSys::PhysicalStorage storage(dramsys.memorySize());
+        dramsys.setBackingStore(storage.data());
+        DRAMSys::MemoryManager memoryManager(true);
+        Ddr5SequenceInitiator initiator("initiator", memoryManager);
+        initiator.iSocket.bind(dramsys.tSocket);
+
+        Ddr5InitiatorRequest read;
+        read.startTime = sc_time(0, SC_NS);
+        initiator.append(read);
+
+        Ddr5InitiatorRequest mrr;
+        mrr.startTime = sc_time(500, SC_NS);
+        mrr.modeRegisterRead = true;
+        mrr.modeRegister = 0;
+        initiator.append(mrr);
+
+        Ddr5InitiatorRequest idleMrr;
+        idleMrr.startTime = sc_time(1, SC_US);
+        idleMrr.modeRegisterRead = true;
+        idleMrr.modeRegister = DRAMSys::Command::kTrainingPatternModeRegister;
+        initiator.append(idleMrr);
+
+        sc_core::sc_start(limit);
+        EXPECT_TRUE(initiator.completed);
+        EXPECT_TRUE(initiator.allOk);
+        EXPECT_EQ(initiator.responseTimes.size(), 3U);
+        EXPECT_LT(sc_core::sc_time_stamp(), limit);
+    }
+
+    sqlite3* db = nullptr;
+    ASSERT_EQ(sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+    auto query = [&](const std::string& sql)
+    {
+        std::vector<std::pair<int, long long>> rows;
+        sqlite3_stmt* statement = nullptr;
+        EXPECT_EQ(sqlite3_prepare_v2(db, sql.c_str(), -1, &statement, nullptr), SQLITE_OK);
+        while (statement != nullptr && sqlite3_step(statement) == SQLITE_ROW)
+        {
+            rows.emplace_back(sqlite3_column_int(statement, 0),
+                              sqlite3_column_int64(statement, 1));
+        }
+        sqlite3_finalize(statement);
+        return rows;
+    };
+
+    const auto mrrCommands = query(
+        "SELECT cs.rank, cs.begin FROM command_strobes cs "
+        "JOIN commands c ON c.id = cs.command_id WHERE c.name = 'MRR' ORDER BY cs.begin");
+    ASSERT_EQ(mrrCommands.size(), 2U);
+    EXPECT_EQ(mrrCommands[0].first, 0);
+    EXPECT_EQ(mrrCommands[1].first, 0);
+
+    const auto prechargeBeforeMrr = query(
+        "SELECT COUNT(*), 0 FROM command_strobes cs "
+        "JOIN commands c ON c.id = cs.command_id "
+        "WHERE c.name = 'PREAB' AND cs.begin < ("
+        "SELECT MIN(cs2.begin) FROM command_strobes cs2 "
+        "JOIN commands c2 ON c2.id = cs2.command_id WHERE c2.name = 'MRR')");
+    ASSERT_EQ(prechargeBeforeMrr.size(), 1U);
+    EXPECT_GE(prechargeBeforeMrr[0].first, 1);
+
+    const auto totalPrecharge = query(
+        "SELECT COUNT(*), 0 FROM command_strobes cs "
+        "JOIN commands c ON c.id = cs.command_id WHERE c.name = 'PREAB'");
+    ASSERT_EQ(totalPrecharge.size(), 1U);
+    EXPECT_EQ(totalPrecharge[0].first, 1);
+
+    const auto mrrDataStrobes = query(
+        "SELECT COUNT(*), MAX(ds.end - ds.begin) FROM data_strobes ds "
+        "JOIN command_strobes cs ON cs.id = ds.command_strobe_id "
+        "JOIN commands c ON c.id = cs.command_id WHERE c.name = 'MRR'");
+    ASSERT_EQ(mrrDataStrobes.size(), 1U);
+    EXPECT_EQ(mrrDataStrobes[0].first, 2);
+    EXPECT_EQ(mrrDataStrobes[0].second, static_cast<long long>((memSpec.tCK * 8.0).value()));
+
+    const auto mrrResponses = query(
+        "SELECT cs.rank, nt.timestamp - cs.begin FROM command_strobes cs "
+        "JOIN commands c ON c.id = cs.command_id "
+        "JOIN nb_transports nt ON nt.transaction_id = cs.transaction_id "
+        "JOIN phases p ON p.id = nt.phase_id "
+        "WHERE c.name = 'MRR' AND p.name = 'BEGIN_RESP' ORDER BY cs.begin");
+    ASSERT_EQ(mrrResponses.size(), 2U);
+    const sc_time expectedDelay = memSpec.tRL + memSpec.tRDDQS + memSpec.tDBReadLatency +
+                                  memSpec.tPHYRead[0] + memSpec.tCK * 8.0 + memSpec.tRPST;
+    for (const auto& response : mrrResponses)
+    {
+        EXPECT_EQ(response.first, 0);
+        EXPECT_EQ(response.second, static_cast<long long>(expectedDelay.value()));
+    }
+
+    sqlite3_close(db);
+    std::filesystem::remove(databasePath);
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
