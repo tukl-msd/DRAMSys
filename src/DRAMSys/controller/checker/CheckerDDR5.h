@@ -26,6 +26,12 @@ public:
     [[nodiscard]] sc_core::sc_time getPhyCommandDelay() const;
     [[nodiscard]] sc_core::sc_time getPhyReadDelay() const;
     [[nodiscard]] sc_core::sc_time getPhyWriteDelay() const;
+    [[nodiscard]] sc_core::sc_time getHostCommandLength(Command command) const;
+    [[nodiscard]] sc_core::sc_time getQcaCommandLength(Command command) const;
+    [[nodiscard]] sc_core::sc_time getQcaCommandSetupTime() const;
+    [[nodiscard]] sc_core::sc_time getQcaCommandHoldTime() const;
+    [[nodiscard]] TimeInterval getQcaCommandInterval(Command command,
+                                                    sc_core::sc_time rcdLatency) const;
 
 private:
     static constexpr std::size_t kMpcTargetCount = 3;

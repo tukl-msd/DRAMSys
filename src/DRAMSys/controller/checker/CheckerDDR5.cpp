@@ -214,6 +214,32 @@ sc_time CheckerDDR5::getPhyWriteDelay() const
     return memSpec.getPhyWriteDelay();
 }
 
+sc_time CheckerDDR5::getHostCommandLength(Command command) const
+{
+    return memSpec.getHostCommandLength(command);
+}
+
+sc_time CheckerDDR5::getQcaCommandLength(Command command) const
+{
+    return memSpec.getQcaCommandLength(command);
+}
+
+sc_time CheckerDDR5::getQcaCommandSetupTime() const
+{
+    return memSpec.getQcaCommandSetupTime();
+}
+
+sc_time CheckerDDR5::getQcaCommandHoldTime() const
+{
+    return memSpec.getQcaCommandHoldTime();
+}
+
+TimeInterval CheckerDDR5::getQcaCommandInterval(Command command,
+                                                sc_time rcdLatency) const
+{
+    return memSpec.getQcaCommandInterval(command, rcdLatency);
+}
+
 void CheckerDDR5::validateEcsInterval(Command command,
                                       Rank rank,
                                       const sc_time& currentTime) const
@@ -1018,7 +1044,8 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
                        [&](const ModuleActivity& activity)
                        { return activity.end <= currentTime; }),
         moduleActivities.end());
-    const sc_time commandLength = memSpec.getCommandLength(command);
+    const sc_time hostCommandLength = memSpec.getHostCommandLength(command);
+    const sc_time qcaCommandLength = memSpec.getQcaCommandLength(command);
     if (isWriteCommand(command))
     {
         moduleActivities.push_back({currentTime + memSpec.tWL,
@@ -1039,9 +1066,9 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
     }
     nextCommandOnBus[static_cast<std::size_t>(controllerID)] =
         std::max(nextCommandOnBus[static_cast<std::size_t>(controllerID)],
-                 hostTime + commandLength);
+                 hostTime + hostCommandLength);
     nextQcaCommandOnBus[dimmBusIndex] =
-        std::max(nextQcaCommandOnBus[dimmBusIndex], currentTime + commandLength);
+        std::max(nextQcaCommandOnBus[dimmBusIndex], currentTime + qcaCommandLength);
 
     pruneHostDataWindows(hostTime);
     if (isReadCommand(command) || isWriteCommand(command))

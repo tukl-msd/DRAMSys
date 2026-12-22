@@ -123,6 +123,16 @@ public:
     [[nodiscard]] sc_core::sc_time getPhyCommandDelay() const { return tPHYCA; }
     [[nodiscard]] sc_core::sc_time getPhyReadDelay() const { return tPHYRead; }
     [[nodiscard]] sc_core::sc_time getPhyWriteDelay() const { return tPHYWrite; }
+    [[nodiscard]] sc_core::sc_time getHostCommandLength(Command command) const;
+    [[nodiscard]] double getHostCommandLengthInCycles(Command command) const;
+    [[nodiscard]] sc_core::sc_time getQcaCommandLength(Command command) const;
+    [[nodiscard]] double getQcaCommandLengthInCycles(Command command) const;
+    [[nodiscard]] sc_core::sc_time getQcaCommandSetupTime() const;
+    [[nodiscard]] double getQcaCommandSetupInCycles() const;
+    [[nodiscard]] sc_core::sc_time getQcaCommandHoldTime() const;
+    [[nodiscard]] double getQcaCommandHoldInCycles() const;
+    [[nodiscard]] TimeInterval getQcaCommandInterval(Command command,
+                                                    sc_core::sc_time rcdLatency) const;
     [[nodiscard]] TimeInterval
     getHostDataStrobeInterval(Command command, sc_core::sc_time rcdLatency) const;
     [[nodiscard]] sc_core::sc_time getEcsOperationTime() const;

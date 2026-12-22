@@ -245,8 +245,17 @@ MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
         SC_REPORT_FATAL("MemSpecDDR5",
                         "maxRefreshDiesPerDIMM must be at least maxRefreshDiesPerChannel.");
 
-    // DDR5 uses a two-cycle command/address bus.
-    std::fill(commandLengthInCycles.begin(), commandLengthInCycles.end(), 2.0);
+    // SDR host modes use an SDR DCA bus and 2N QCA timing. SDR1 extends the
+    // QCA command window by one setup cycle before the command; SDR2 extends
+    // it by one hold cycle after the command.
+    const double caCommandFactor = (rcdCaMode == RcdCaMode::DDR) ? 1.0 : 2.0;
+    const double qcaSetupCycles =
+        (rcdCaMode == RcdCaMode::SDR1) ? 1.0 : 0.0;
+    const double qcaHoldCycles =
+        (rcdCaMode == RcdCaMode::SDR2) ? 1.0 : 0.0;
+    std::fill(commandLengthInCycles.begin(),
+              commandLengthInCycles.end(),
+              2.0 * caCommandFactor + qcaSetupCycles + qcaHoldCycles);
 
     deviceSizeBits =
         static_cast<uint64_t>(banksPerRank) * rowsPerBank * columnsPerRow * bitWidth;
@@ -389,6 +398,60 @@ TimeInterval MemSpecDDR5::getHostDataStrobeInterval(Command command,
     }
     SC_REPORT_FATAL("MemSpecDDR5", "Method was called with invalid argument");
     return {};
+}
+
+double MemSpecDDR5::getHostCommandLengthInCycles(Command command) const
+{
+    // Host DCA and nominal QCA 2N timing both double in SDR modes; the setup
+    // and hold cycles extend only the QCA command window.
+    return getCommandLengthInCycles(command) - getQcaCommandSetupInCycles() -
+           getQcaCommandHoldInCycles();
+}
+
+sc_time MemSpecDDR5::getHostCommandLength(Command command) const
+{
+    return tCK * getHostCommandLengthInCycles(command);
+}
+
+double MemSpecDDR5::getQcaCommandLengthInCycles(Command command) const
+{
+    return getCommandLengthInCycles(command);
+}
+
+sc_time MemSpecDDR5::getQcaCommandLength(Command command) const
+{
+    return tCK * getQcaCommandLengthInCycles(command);
+}
+
+double MemSpecDDR5::getQcaCommandSetupInCycles() const
+{
+    return (rcdCaMode == RcdCaMode::SDR1) ? 1.0 : 0.0;
+}
+
+sc_time MemSpecDDR5::getQcaCommandSetupTime() const
+{
+    return tCK * getQcaCommandSetupInCycles();
+}
+
+double MemSpecDDR5::getQcaCommandHoldInCycles() const
+{
+    return (rcdCaMode == RcdCaMode::SDR2) ? 1.0 : 0.0;
+}
+
+sc_time MemSpecDDR5::getQcaCommandHoldTime() const
+{
+    return tCK * getQcaCommandHoldInCycles();
+}
+
+TimeInterval MemSpecDDR5::getQcaCommandInterval(Command command,
+                                                sc_time rcdLatency) const
+{
+    const sc_time commandTime = tPHYCA + rcdLatency;
+    const sc_time setup = getQcaCommandSetupTime();
+    // Clamp the setup lead at zero delay without shrinking the QCA window.
+    const sc_time start =
+        (commandTime > setup) ? commandTime - setup : SC_ZERO_TIME;
+    return {start, start + getQcaCommandLength(command)};
 }
 
 sc_time MemSpecDDR5::getDataBufferDelay(Command command) const
