@@ -344,6 +344,7 @@ std::optional<ReadyCommand> Controller::getPendingModeRegisterReadCommand(Rank r
                             SC_ZERO_TIME};
     }
     const auto& pending = pendingModeRegisterReads[rank].front();
+    ControllerExtension::setChannelPayloadID(*pending.trans, nextChannelPayloadIDToAppend);
     return ReadyCommand{pending.command, pending.trans, SC_ZERO_TIME};
 }
 
@@ -528,6 +529,7 @@ void Controller::controllerMethod()
                 auto& pending = pendingModeRegisterReads[rank];
                 assert(!pending.empty() && pending.front().trans == trans);
                 pending.pop_front();
+                nextChannelPayloadIDToAppend++;
 
                 respQueue->insertPayload(trans,
                                          sc_time_stamp() + getResponseDelay(command, *trans));
@@ -724,8 +726,9 @@ void Controller::manageRequests(const sc_time& delay)
                                        " invalid)")
                                           .c_str());
                 }
+                // MRR waits for rank traffic, so it takes a payload ID only when it is ready to issue.
                 ControllerExtension::setAutoExtension(*transToAcquire.payload,
-                                                      nextChannelPayloadIDToAppend++,
+                                                      0,
                                                       Rank(decodedAddress.rank),
                                                       Stack(decodedAddress.stack),
                                                       BankGroup(decodedAddress.bankgroup),

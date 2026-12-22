@@ -348,6 +348,12 @@ void ControllerExtension::setDualBank(const tlm::tlm_generic_payload& trans, Ban
     trans.get_extension<ControllerExtension>()->dualBank = dualBank;
 }
 
+void ControllerExtension::setChannelPayloadID(const tlm::tlm_generic_payload& trans,
+                                              uint64_t id)
+{
+    trans.get_extension<ControllerExtension>()->channelPayloadID = id;
+}
+
 tlm::tlm_extension_base* ChildExtension::clone() const
 {
     return new ChildExtension(*parentTrans);
