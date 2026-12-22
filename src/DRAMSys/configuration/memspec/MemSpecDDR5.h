@@ -166,8 +166,8 @@ public:
     [[nodiscard]] double getQcaCommandHoldInCycles() const;
     [[nodiscard]] TimeInterval getQcaCommandInterval(Command command,
                                                     std::size_t dimmRelative) const;
-        [[nodiscard]] TimeInterval
-getHostDataStrobeInterval(Command command, std::size_t dimmRelative) const;
+    [[nodiscard]] TimeInterval
+    getHostDataStrobeInterval(Command command, std::size_t dimmRelative) const;
     [[nodiscard]] sc_core::sc_time getEcsOperationTime() const;
     [[nodiscard]] bool signalIntegrityEnabled() const
     {
