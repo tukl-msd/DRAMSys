@@ -83,6 +83,8 @@ public:
     const sc_core::sc_time tVrefCS_Delay;
     const sc_core::sc_time tZQCAL;
     const sc_core::sc_time tZQLAT;
+    const sc_core::sc_time tECSc;
+    const sc_core::sc_time tECSint;
 
     const uint64_t dimmsPerChannel;
     const uint64_t ranksPerDIMM;
@@ -112,6 +114,7 @@ public:
 
     [[nodiscard]] bool requiresMaskedWrite(const tlm::tlm_generic_payload& payload) const override;
     [[nodiscard]] sc_core::sc_time getDataBufferDelay(Command command) const;
+    [[nodiscard]] sc_core::sc_time getEcsOperationTime() const;
 
 private:
     unsigned raaimt;

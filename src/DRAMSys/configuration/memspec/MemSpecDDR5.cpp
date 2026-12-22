@@ -141,6 +141,8 @@ MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
     tVrefCS_Delay(tCK * memSpec.memtimingspec.VrefCS_Delay),
     tZQCAL(tCK * memSpec.memtimingspec.ZQCAL),
     tZQLAT(tCK * memSpec.memtimingspec.ZQLAT),
+    tECSc(tCK * static_cast<double>(memSpec.memtimingspec.ECSc)),
+    tECSint(tCK * static_cast<double>(memSpec.memtimingspec.ECSint)),
     dimmsPerChannel(memSpec.memarchitecturespec.nbrOfDIMMsPerChannel),
     ranksPerDIMM(memSpec.memarchitecturespec.nbrOfDIMMRanks),
     dimmType(parseDimmType(memSpec.memarchitecturespec.dimmType)),
@@ -184,6 +186,8 @@ MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
                         "Number of banks must be a nonzero multiple of the number of bank groups.");
     if (memSpec.memtimingspec.MPC_CS < 4 || memSpec.memtimingspec.MPC_CS > 8)
         SC_REPORT_FATAL("MemSpecDDR5", "MPC_CS must be between 3.5 and 8 nCK.");
+    if (memSpec.memtimingspec.ECSc == 0 || memSpec.memtimingspec.ECSint == 0)
+        SC_REPORT_FATAL("MemSpecDDR5", "ECSc and ECSint must be nonzero.");
     if (ranksPerDIMM == 0 || dimmsPerChannel == 0)
         SC_REPORT_FATAL("MemSpecDDR5",
                         "nbrOfDIMMRanks and nbrOfDIMMsPerChannel must be nonzero.");
@@ -321,7 +325,7 @@ sc_time MemSpecDDR5::getExecutionTime(Command command,
         return tMRD;
 
     if (command == Command::MPC)
-        return tMPC_Delay;
+        return (command.getOpcode() == Command::MPC_ECS) ? getEcsOperationTime() : tMPC_Delay;
 
     if (command == Command::VREFCA)
         return tVrefCA_Delay;
@@ -359,6 +363,12 @@ sc_time MemSpecDDR5::getDataBufferDelay(Command command) const
         command == Command::MWRA)
         return tDBWriteLatency;
     return SC_ZERO_TIME;
+}
+
+sc_time MemSpecDDR5::getEcsOperationTime() const
+{
+    const sc_time internalSequence = tMPC_Delay + tRCD + tWL + tWR + tRP;
+    return std::max(tECSc, internalSequence);
 }
 
 bool MemSpecDDR5::requiresMaskedWrite(const tlm::tlm_generic_payload& payload) const

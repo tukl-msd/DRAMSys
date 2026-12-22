@@ -191,7 +191,9 @@
                 "ZQLAT": 72,
                 "RCD_LatencyAdder": [0],
                 "DB_ReadLatency": 0,
-                "DB_WriteLatency": 0
+                "DB_WriteLatency": 0,
+                "ECSc": 264,
+                "ECSint": 1545600
             },
             "bankwisespec": {
                 "factRho": 1.0

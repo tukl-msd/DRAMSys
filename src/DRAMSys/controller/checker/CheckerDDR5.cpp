@@ -25,6 +25,19 @@ bool isWriteCommand(Command command)
                        [&](Command write) { return write == command; });
 }
 
+bool requiresRmwWrite(Command command, uint64_t bitWidth)
+{
+    if (bitWidth == 4)
+        return isWriteCommand(command);
+    return command == Command::MWR || command == Command::MWRA;
+}
+
+bool isEcsTrigger(Command command)
+{
+    return command == Command::REFAB || command == Command::SREFEN ||
+           (command == Command::MPC && command.getOpcode() == Command::MPC_ECS);
+}
+
 enum class MpcTarget : std::size_t
 {
     AllBanksIdle = 0,
@@ -123,6 +136,18 @@ CheckerDDR5::CheckerDDR5(const MemSpecDDR5& memSpec, const McConfig& config) :
         memSpec.numberOfChannels * memSpec.ranksPerChannel, SC_ZERO_TIME);
     nextNonTrainingMrr = RankVector<sc_time>(
         memSpec.numberOfChannels * memSpec.ranksPerChannel, SC_ZERO_TIME);
+    ecsDeadlines = RankVector<sc_time>(
+        memSpec.numberOfChannels * memSpec.ranksPerChannel, SC_ZERO_TIME);
+    for (std::size_t channel = 0; channel < memSpec.numberOfChannels; ++channel)
+    {
+        for (std::size_t rankRelative = 0; rankRelative < memSpec.ranksPerChannel;
+             ++rankRelative)
+        {
+            const std::size_t dimmRelative = rankRelative / memSpec.ranksPerDIMM;
+            ecsDeadlines[Rank(channel * memSpec.ranksPerChannel + rankRelative)] =
+                memSpec.tRCDLatency[dimmRelative] + memSpec.tECSint;
+        }
+    }
     bankActive.assign(memSpec.numberOfChannels * memSpec.banksPerChannel, false);
     last4ActivatesOnRank =
         RankVector<std::queue<sc_time>>(memSpec.numberOfChannels * memSpec.ranksPerChannel);
@@ -151,6 +176,20 @@ CheckerDDR5::CheckerDDR5(const MemSpecDDR5& memSpec, const McConfig& config) :
 sc_time CheckerDDR5::getDataBufferDelay(Command command) const
 {
     return memSpec.getDataBufferDelay(command);
+}
+
+void CheckerDDR5::validateEcsInterval(Command command,
+                                      Rank rank,
+                                      const sc_time& currentTime) const
+{
+    if (currentTime > ecsDeadlines[rank])
+    {
+        SC_REPORT_FATAL(
+            "CheckerDDR5",
+            ("ECS interval tECSint exceeded before command " + command.toString() +
+             "; issue REFAB, SREFEN, or MPC_ECS in time.")
+                .c_str());
+    }
 }
 
 sc_time CheckerDDR5::applyModuleDieLimits(Command command,
@@ -292,6 +331,7 @@ sc_time CheckerDDR5::timeToSatisfyConstraints(Command command,
     const std::size_t dimmBusIndex =
         static_cast<std::size_t>(controllerID) * memSpec.dimmsPerChannel + dimmRelative;
     const sc_time rcdDelay = memSpec.tRCDLatency[dimmRelative];
+    validateEcsInterval(command, rank, sc_time_stamp() + rcdDelay);
 
     sc_time earliestDramConstraint = SC_ZERO_TIME;
     if (command.isGroupCommand())
@@ -393,6 +433,9 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
 
     const sc_time hostTime = sc_time_stamp();
     const sc_time currentTime = hostTime + memSpec.tRCDLatency[dimmRelative];
+    validateEcsInterval(command, rankAbsolute, currentTime);
+    if (isEcsTrigger(command))
+        ecsDeadlines[rankAbsolute] = currentTime + memSpec.tECSint;
 
     auto constrainBank = [&](Command next, const sc_time& delay)
     {
@@ -551,10 +594,10 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
     case Command::MWR:
     {
         constrainBank(Command::PREPB, tWRPRE);
-        constrainBank(Command::WR, memSpec.tCCD_L_WR2);
-        constrainBank(Command::WRA, memSpec.tCCD_L_WR2);
-        constrainBank(Command::MWR, memSpec.tCCD_L_WR);
-        constrainBank(Command::MWRA, memSpec.tCCD_L_WR);
+        for (const Command next : kWriteCommands)
+            constrainBank(next,
+                          requiresRmwWrite(next, memSpec.bitWidth) ? memSpec.tCCD_L_WR
+                                                                   : memSpec.tCCD_L_WR2);
         constrainBank(Command::RD, tWRRD_L);
         constrainBank(Command::RDA, std::max(tWRRD_L, tWRPRE - memSpec.tRTP));
         constrainOtherBanksInBankGroup(Command::WR, memSpec.tCCD_M_WR);
@@ -590,10 +633,10 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         constrainBank(Command::ACT, tWRAACT);
         constrainSameBankGroup(Command::REFSB, tWRAACT);
         constrainSameBankGroup(Command::RFMSB, tWRAACT);
-        constrainBank(Command::WR, memSpec.tCCD_L_WR2);
-        constrainBank(Command::WRA, memSpec.tCCD_L_WR2);
-        constrainBank(Command::MWR, memSpec.tCCD_L_WR);
-        constrainBank(Command::MWRA, memSpec.tCCD_L_WR);
+        for (const Command next : kWriteCommands)
+            constrainBank(next,
+                          requiresRmwWrite(next, memSpec.bitWidth) ? memSpec.tCCD_L_WR
+                                                                   : memSpec.tCCD_L_WR2);
         constrainOtherBanksInBankGroup(Command::WR, memSpec.tCCD_M_WR);
         constrainOtherBanksInBankGroup(Command::WRA, memSpec.tCCD_M_WR);
         constrainOtherBanksInBankGroup(Command::MWR, memSpec.tCCD_M_WR);
@@ -831,6 +874,12 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         break;
 
     case Command::MPC:
+    {
+        if (command.getOpcode() == Command::MPC_ECS)
+        {
+            constrainAllSupportedCommands(memSpec.getEcsOperationTime());
+            break;
+        }
         constrainAllSupportedCommands(memSpec.tMPC_Delay);
         if (command.getOpcode() == Command::MPC_ZQCST)
         {
@@ -841,6 +890,7 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
         else if (command.getOpcode() == Command::MPC_ZQCLH)
             constrainAllSupportedCommands(memSpec.tZQLAT);
         break;
+    }
 
     case Command::VREFCA:
         constrainAllSupportedCommands(memSpec.tVrefCA_Delay);

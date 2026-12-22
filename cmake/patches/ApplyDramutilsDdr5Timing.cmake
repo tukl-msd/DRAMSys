@@ -223,4 +223,21 @@ if(rcd_dimm_field_pos EQUAL -1)
     message(FATAL_ERROR "Failed to add RCD/DIMM fields to ${header}")
 endif()
 
+string(FIND "${content}" "uint64_t ECSint;" has_ecc_fields)
+if(has_ecc_fields EQUAL -1)
+    string(REPLACE
+        "    uint64_t DB_WriteLatency;\n};"
+        "    uint64_t DB_WriteLatency;\n    uint64_t ECSc;\n    uint64_t ECSint;\n};"
+        content "${content}")
+    string(REPLACE
+        "                            DB_WriteLatency))"
+        "                            DB_WriteLatency,\n                            ECSc,\n                            ECSint))"
+        content "${content}")
+endif()
+
+string(FIND "${content}" "uint64_t ECSint;" ecc_field_pos)
+if(ecc_field_pos EQUAL -1)
+    message(FATAL_ERROR "Failed to add on-die ECC fields to ${header}")
+endif()
+
 file(WRITE "${header}" "${content}")

@@ -58,6 +58,7 @@ private:
     std::array<RankVector<sc_core::sc_time>, kMpcTargetCount> nextMpcByTarget;
     RankVector<sc_core::sc_time> nextTrainingMrr;
     RankVector<sc_core::sc_time> nextNonTrainingMrr;
+    RankVector<sc_core::sc_time> ecsDeadlines;
     std::vector<bool> bankActive;
 
     RankVector<std::queue<sc_core::sc_time>> last4ActivatesOnRank;
@@ -74,6 +75,10 @@ private:
         bool refresh;
     };
     std::vector<ModuleActivity> moduleActivities;
+
+    void validateEcsInterval(Command command,
+                             Rank rank,
+                             const sc_core::sc_time& currentTime) const;
 
     [[nodiscard]] sc_core::sc_time
     applyModuleDieLimits(Command command,
