@@ -2800,4 +2800,141 @@ TEST_F(DDR5SimulationTest, TwoRankAccessRefreshAndPowerAnalysis)
     EXPECT_EQ(refreshedRanks, (std::vector<int>{0, 1}));
 }
 
+TEST_F(DDR5SimulationTest, PhyWithLrdimmRcdAndTwoDimms)
+{
+    using sc_core::SC_NS;
+    using sc_core::SC_US;
+    using sc_core::sc_time;
+    using Command = ListInitiator::TestTransactionData::Command;
+
+    constexpr const char* databasePath = "ddr5-phy-lrdimm-rcd.tdb";
+    std::filesystem::remove(databasePath);
+
+    DRAMSys::Config::Configuration config =
+        DRAMSys::Config::from_path("ddr5/config-2rank.json");
+    auto& raw = std::get<DRAMUtils::MemSpec::MemSpecDDR5>(config.memspec.getVariant());
+    raw.memarchitecturespec.dimmType = "LRDIMM";
+    raw.memarchitecturespec.RCD_CAMode = "SDR2";
+    raw.memarchitecturespec.nbrOfRanks = 2;
+    raw.memarchitecturespec.nbrOfDIMMRanks = 1;
+    raw.memarchitecturespec.nbrOfDIMMsPerChannel = 2;
+    raw.memarchitecturespec.nbrOfPhysicalRanks = 2;
+    raw.memarchitecturespec.nbrOfLogicalRanks = 2;
+    raw.memtimingspec.RCD_LatencyAdder = {2, 0};
+    raw.memtimingspec.DB_ReadLatency = 4;
+    raw.memtimingspec.DB_WriteLatency = 2;
+    raw.memtimingspec.PHY_CA_Latency = 4;
+    raw.memtimingspec.PHY_Read_Latency = 10;
+    raw.memtimingspec.PHY_Write_Latency = 6;
+    config.mcconfig.RefreshPolicy = DRAMSys::Config::RefreshPolicyType::NoRefresh;
+    config.mcconfig.PowerDownPolicy = DRAMSys::Config::PowerDownPolicyType::NoPowerDown;
+    config.mcconfig.RefreshManagement = false;
+    config.simconfig.DatabaseRecording = true;
+    config.simulationid = "ddr5-phy-lrdimm-rcd";
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+    const DRAMSys::McConfig mcConfig(config.mcconfig, memSpec.tCK);
+    ASSERT_EQ(memSpec.dimmsPerChannel, 2U);
+    ASSERT_EQ(memSpec.ranksPerDIMM, 1U);
+    {
+        DRAMSys::DRAMSys dramsys("DDR5PhyLrdimmRcdSimulation", config);
+        EXPECT_EQ(dramsys.memorySize(), 17179869184ULL);
+        DRAMSys::PhysicalStorage storage(dramsys.memorySize());
+        dramsys.setBackingStore(storage.data());
+        DRAMSys::MemoryManager memoryManager(true);
+        ListInitiator initiator("initiator", memoryManager);
+        initiator.iSocket.bind(dramsys.tSocket);
+
+        const std::vector<uint8_t> rank0Data(64, 0x5A);
+        const std::vector<uint8_t> rank1Data(64, 0xA5);
+        constexpr uint64_t rank1Offset = 1ULL << 33;
+        initiator.appendTestTransaction({sc_time(0, SC_NS), Command::Write, 0, rank0Data});
+        initiator.appendTestTransaction(
+            {sc_time(500, SC_NS), Command::Write, rank1Offset, rank1Data});
+        initiator.appendTestTransaction({sc_time(1000, SC_NS), Command::Read, 0, rank0Data});
+        initiator.appendTestTransaction(
+            {sc_time(1500, SC_NS), Command::Read, rank1Offset, rank1Data});
+
+        const sc_time limit(3, SC_US);
+        sc_core::sc_start(limit);
+        EXPECT_LT(sc_core::sc_time_stamp(), limit);
+        expectNonzeroTotalEnergy(dramsys);
+    }
+
+    sqlite3* db = nullptr;
+    ASSERT_EQ(sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+    struct CommandTiming
+    {
+        int rank;
+        long long delta;
+    };
+    auto query = [&](const char* sql)
+    {
+        std::vector<CommandTiming> rows;
+        sqlite3_stmt* statement = nullptr;
+        EXPECT_EQ(sqlite3_prepare_v2(db, sql, -1, &statement, nullptr), SQLITE_OK);
+        while (statement != nullptr && sqlite3_step(statement) == SQLITE_ROW)
+        {
+            rows.push_back({sqlite3_column_int(statement, 0),
+                            sqlite3_column_int64(statement, 1)});
+        }
+        sqlite3_finalize(statement);
+        return rows;
+    };
+    const auto readResponses = query(
+        "SELECT cs.rank, nt.timestamp - cs.begin FROM command_strobes cs "
+        "JOIN commands c ON c.id = cs.command_id "
+        "JOIN nb_transports nt ON nt.transaction_id = cs.transaction_id "
+        "JOIN phases p ON p.id = nt.phase_id "
+        "WHERE c.name = 'RD' AND p.name = 'BEGIN_RESP' ORDER BY cs.rank");
+    const auto writeResponses = query(
+        "SELECT cs.rank, nt.timestamp - cs.begin FROM command_strobes cs "
+        "JOIN commands c ON c.id = cs.command_id "
+        "JOIN nb_transports nt ON nt.transaction_id = cs.transaction_id "
+        "JOIN phases p ON p.id = nt.phase_id "
+        "WHERE c.name = 'WR' AND p.name = 'BEGIN_RESP' ORDER BY cs.rank");
+    const auto actArrivals = query(
+        "SELECT cs.rank, cs.begin - nt.timestamp FROM command_strobes cs "
+        "JOIN commands c ON c.id = cs.command_id "
+        "JOIN nb_transports nt ON nt.transaction_id = cs.transaction_id "
+        "JOIN phases p ON p.id = nt.phase_id "
+        "WHERE c.name = 'ACT' AND p.name = 'BEGIN_REQ' ORDER BY cs.rank");
+    sqlite3_close(db);
+    std::filesystem::remove(databasePath);
+
+    const sc_time tBurst = memSpec.tCK * 8.0;
+    const sc_time expectedReadResponse = memSpec.tRL + memSpec.tRDDQS +
+                                         memSpec.tDBReadLatency + memSpec.tPHYRead + tBurst +
+                                         memSpec.tRPST;
+    const sc_time expectedWriteResponse =
+        memSpec.tWL + memSpec.tDBWriteLatency + tBurst + memSpec.tWPST;
+    auto checkResponses = [&](const std::vector<CommandTiming>& rows,
+                              const sc_time& expected)
+    {
+        std::vector<int> ranks;
+        for (const auto& row : rows)
+        {
+            ranks.push_back(row.rank);
+            EXPECT_EQ(row.delta, static_cast<long long>(expected.value()))
+                << "rank " << row.rank;
+        }
+        std::sort(ranks.begin(), ranks.end());
+        ranks.erase(std::unique(ranks.begin(), ranks.end()), ranks.end());
+        EXPECT_EQ(ranks, (std::vector<int>{0, 1}));
+    };
+    checkResponses(readResponses, expectedReadResponse);
+    checkResponses(writeResponses, expectedWriteResponse);
+
+    ASSERT_EQ(actArrivals.size(), 2U);
+    for (const auto& row : actArrivals)
+    {
+        ASSERT_GE(row.rank, 0);
+        ASSERT_LT(row.rank, 2);
+        const sc_time expectedArrival =
+            mcConfig.thinkDelayFw + memSpec.tPHYCA +
+            memSpec.tRCDLatency[static_cast<std::size_t>(row.rank)];
+        EXPECT_EQ(row.delta, static_cast<long long>(expectedArrival.value()))
+            << "rank " << row.rank;
+    }
+}
+
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
