@@ -64,6 +64,8 @@
 namespace DRAMSys
 {
 
+class Phy;
+
 class Controller : public sc_core::sc_module,
                    public Serialize,
                    public Deserialize,
@@ -80,7 +82,8 @@ public:
                const MemSpec& memSpec,
                const SimConfig& simConfig,
                const AddressDecoder& addressDecoder,
-               CheckerIF& checker);
+               CheckerIF& checker,
+               const Phy& phy);
 
     [[nodiscard]] bool idle() const { return totalNumberOfPayloads == 0; }
 
@@ -117,6 +120,7 @@ private:
     const AddressDecoder& addressDecoder;
 
     CheckerIF& checker;
+    const Phy& phy;
     const int controllerID;
 
     std::unique_ptr<SchedulerIF> scheduler;

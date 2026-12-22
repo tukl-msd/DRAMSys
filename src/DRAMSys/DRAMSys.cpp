@@ -163,7 +163,10 @@ DRAMSys::DRAMSys(const sc_core::sc_module_name& name,
     dram(std::make_unique<Dram>(
         "Dram", &backingStore, memSpec.get(), simconfig.powerAnalysis, &DRAMPowerMappings)),
     checker(createChecker(*memSpec, *mcConfig)),
-    phy(std::make_unique<Phy>("Phy", simconfig.efficiencyMode, memSpec->numberOfChannels)),
+    phy(std::make_unique<Phy>("Phy",
+                              simconfig.efficiencyMode,
+                              memSpec->numberOfChannels,
+                              *memSpec)),
     stats(*this)
 {
     printLogo();
@@ -204,7 +207,8 @@ DRAMSys::DRAMSys(const sc_core::sc_module_name& name,
                                          *memSpec,
                                          *simConfig,
                                          *addressDecoder,
-                                         *checker));
+                                         *checker,
+                                         *phy));
     }
 
     // Create DRAMPowerAdapters

@@ -59,6 +59,7 @@
 #include "DRAMSys/controller/scheduler/SchedulerGrpFrFcfs.h"
 #include "DRAMSys/controller/scheduler/SchedulerGrpFrFcfsWm.h"
 #include "DRAMSys/ecc/InlineEcc.h"
+#include "DRAMSys/simulation/Phy.h"
 #include "DRAMSys/statistics/Stat.h"
 
 #include "DRAMSys/controller/checker/CheckerDDR3.h"    // IWYU pragma: keep
@@ -102,13 +103,15 @@ Controller::Controller(const sc_module_name& name,
                        const MemSpec& memSpec,
                        const SimConfig& simConfig,
                        const AddressDecoder& addressDecoder,
-                       CheckerIF& checker) :
+                       CheckerIF& checker,
+                       const Phy& phy) :
     sc_module(name),
     config(config),
     memSpec(memSpec),
     simConfig(simConfig),
     addressDecoder(addressDecoder),
     checker(checker),
+    phy(phy),
     controllerID(controllerID),
     gearing(config.gearing),
     windowSizeTime(simConfig.windowSize * memSpec.tCK),
@@ -431,13 +434,12 @@ void Controller::controllerMethod()
             sc_time commandDelay = config.phyDelayFw;
 #ifdef DDR5_SIM
             const auto* ddr5Spec = dynamic_cast<const MemSpecDDR5*>(&memSpec);
-            sc_time ddr5RcdDelay = SC_ZERO_TIME;
             if (ddr5Spec != nullptr)
             {
                 const std::size_t dimmRelative =
                     static_cast<std::size_t>(rank) / ddr5Spec->ranksPerDIMM;
-                ddr5RcdDelay = ddr5Spec->tRCDLatency[dimmRelative];
-                commandDelay = ddr5Spec->tPHYCA[dimmRelative] + ddr5RcdDelay;
+                // The Phy block adds the per-DIMM PHY command delay on the transport path.
+                commandDelay = ddr5Spec->tRCDLatency[dimmRelative];
             }
 #endif
             if (command.isCasCommand())
@@ -461,13 +463,10 @@ void Controller::controllerMethod()
 #ifdef DDR5_SIM
                 if (ddr5Spec != nullptr)
                 {
-                    const std::size_t dimmRelative =
-                        static_cast<std::size_t>(rank) / ddr5Spec->ranksPerDIMM;
-                    const TimeInterval hostInterval =
-                        ddr5Spec->getHostDataStrobeInterval(command, dimmRelative);
-                    responseDelay = hostInterval.end + config.thinkDelayBw;
+                    responseDelay =
+                        phy.getHostDataStrobeInterval(command, *trans).end + config.thinkDelayBw;
                     if (!trans->is_read())
-                        responseDelay += ddr5Spec->tPHYWrite[dimmRelative];
+                        responseDelay += phy.getPhyWriteDelay(*trans);
                 }
 #endif
                 respQueue->insertPayload(trans, sc_time_stamp() + responseDelay);
