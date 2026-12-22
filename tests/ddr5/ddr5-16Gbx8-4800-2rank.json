@@ -131,6 +131,12 @@
             "PHY_CA_Latency": 0,
             "PHY_Read_Latency": 0,
             "PHY_Write_Latency": 0,
+            "PHY_DriveImpedance": 0.0,
+            "PHY_Crosstalk": 0.0,
+            "PHY_Jitter": 0.0,
+            "PHY_MinEyeHeight": 0.0,
+            "PHY_MinEyeWidth": 0.0,
+            "PHY_AnalogTraining": 0,
             "ECSc": 264,
             "ECSint": 1545600
         },

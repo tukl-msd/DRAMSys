@@ -136,6 +136,22 @@ Controller::Controller(const sc_module_name& name,
     ranksNumberOfPayloads = ControllerVector<Rank, unsigned>(memSpec.ranksPerChannel);
     pendingModeRegisterReads =
         ControllerVector<Rank, std::deque<PendingModeRegisterRead>>(memSpec.ranksPerChannel);
+    analogTrainingStates =
+        ControllerVector<Rank, AnalogTrainingState>(memSpec.ranksPerChannel);
+#ifdef DDR5_SIM
+    if (const auto* ddr5Spec = dynamic_cast<const MemSpecDDR5*>(&memSpec);
+        ddr5Spec != nullptr && ddr5Spec->usesAnalogTraining())
+    {
+        analogTrainingEnabled = true;
+        analogTrainingCommands = ddr5Spec->getAnalogTrainingCommands();
+        for (unsigned rankID = 0; rankID < memSpec.ranksPerChannel; rankID++)
+        {
+            auto payload = std::make_unique<tlm_generic_payload>();
+            setUpDummy(*payload, UINT64_MAX - rankID - 1024, Rank(rankID));
+            analogTrainingStates[Rank(rankID)].payload = std::move(payload);
+        }
+    }
+#endif
     prechargeAllPayloads.reserve(memSpec.ranksPerChannel);
     for (unsigned rankID = 0; rankID < memSpec.ranksPerChannel; rankID++)
     {
@@ -348,6 +364,40 @@ std::optional<ReadyCommand> Controller::getPendingModeRegisterReadCommand(Rank r
     return ReadyCommand{pending.command, pending.trans, SC_ZERO_TIME};
 }
 
+void Controller::startAnalogTraining(Rank rank)
+{
+    if (!analogTrainingEnabled)
+        return;
+    auto& state = analogTrainingStates[rank];
+    if (state.state == AnalogTrainingState::State::Idle)
+        state.state = AnalogTrainingState::State::Active;
+}
+
+std::optional<ReadyCommand> Controller::getNextAnalogTrainingCommand(Rank rank)
+{
+    if (!analogTrainingEnabled)
+        return std::nullopt;
+    const auto& state = analogTrainingStates[rank];
+    if (state.state != AnalogTrainingState::State::Active ||
+        state.nextCommand >= analogTrainingCommands.size())
+        return std::nullopt;
+    return ReadyCommand{analogTrainingCommands[state.nextCommand],
+                        state.payload.get(),
+                        SC_ZERO_TIME};
+}
+
+bool Controller::isAnalogTrainingPayload(const tlm::tlm_generic_payload& trans) const
+{
+    if (!analogTrainingEnabled)
+        return false;
+    for (const auto& state : analogTrainingStates)
+    {
+        if (state.payload.get() == &trans)
+            return true;
+    }
+    return false;
+}
+
 sc_time Controller::getResponseDelay(Command command, const tlm_generic_payload& trans) const
 {
     const bool readCommand = command == Command::MRR || trans.is_read();
@@ -400,8 +450,25 @@ void Controller::controllerMethod()
     // (4) Collect all ready commands from BMs, RMs and PDMs
     for (unsigned rankID = 0; rankID < memSpec.ranksPerChannel; rankID++)
     {
-        // (4.1) Check for power-down commands (PDEA/PDEP/SREFEN or PDXA/PDXP/SREFEX)
         Rank rank = Rank(rankID);
+        if (analogTrainingEnabled &&
+            analogTrainingStates[rank].state == AnalogTrainingState::State::Active)
+        {
+            auto exitCommand = powerDownManagers[rank]->getNextCommand();
+            if (exitCommand.command != Command::NOP)
+            {
+                readyCommands.emplace_back(exitCommand);
+            }
+            else
+            {
+                auto trainingCommand = getNextAnalogTrainingCommand(rank);
+                if (trainingCommand.has_value())
+                    readyCommands.emplace_back(*trainingCommand);
+            }
+            continue;
+        }
+
+        // (4.1) Check for power-down commands (PDEA/PDEP/SREFEN or PDXA/PDXP/SREFEX)
         auto nextCommand = powerDownManagers[rank]->getNextCommand();
         if (nextCommand.command != Command::NOP)
             readyCommands.emplace_back(nextCommand);
@@ -450,6 +517,7 @@ void Controller::controllerMethod()
 
             Rank rank = ControllerExtension::getRank(*trans);
             Bank bank = ControllerExtension::getBank(*trans);
+            const bool analogTrainingCommand = isAnalogTrainingPayload(*trans);
 
             // update
             if (command.isRankCommand())
@@ -539,6 +607,13 @@ void Controller::controllerMethod()
 
                 ranksNumberOfPayloads[rank]--;
             }
+            else if (analogTrainingCommand)
+            {
+                auto& state = analogTrainingStates[rank];
+                state.nextCommand++;
+                if (state.nextCommand >= analogTrainingCommands.size())
+                    state.state = AnalogTrainingState::State::Done;
+            }
             if (ranksNumberOfPayloads[rank] == 0)
                 powerDownManagers[rank]->triggerEntry();
 
@@ -605,6 +680,20 @@ void Controller::controllerMethod()
                 nextCommand->command, *nextCommand->trans, controllerID);
             if (!(localTime == sc_time_stamp() && readyCmdBlocked))
                 timeForNextTrigger = std::min(timeForNextTrigger, localTime);
+        }
+    }
+    if (analogTrainingEnabled)
+    {
+        for (unsigned rankID = 0; rankID < memSpec.ranksPerChannel; rankID++)
+        {
+            auto nextCommand = getNextAnalogTrainingCommand(Rank(rankID));
+            if (nextCommand.has_value())
+            {
+                localTime = checker.timeToSatisfyConstraints(
+                    nextCommand->command, *nextCommand->trans, controllerID);
+                if (!(localTime == sc_time_stamp() && readyCmdBlocked))
+                    timeForNextTrigger = std::min(timeForNextTrigger, localTime);
+            }
         }
     }
 
@@ -738,6 +827,7 @@ void Controller::manageRequests(const sc_time& delay)
                                                       memSpec.maxBurstLength,
                                                       Bank(0));
                 Rank rank = Rank(decodedAddress.rank);
+                startAnalogTraining(rank);
                 if (ranksNumberOfPayloads[rank] == 0)
                     powerDownManagers[rank]->triggerExit();
                 ranksNumberOfPayloads[rank]++;
@@ -796,6 +886,7 @@ void Controller::manageRequests(const sc_time& delay)
                                                       Bank(0));
 
                 Rank rank = Rank(decodedAddress.rank);
+                startAnalogTraining(rank);
                 if (ranksNumberOfPayloads[rank] == 0)
                     powerDownManagers[rank]->triggerExit();
                 ranksNumberOfPayloads[rank]++;
@@ -812,6 +903,7 @@ void Controller::manageRequests(const sc_time& delay)
                 for (auto* childTrans : childTranses)
                 {
                     Rank rank = ControllerExtension::getRank(*childTrans);
+                    startAnalogTraining(rank);
                     if (ranksNumberOfPayloads[rank] == 0)
                         powerDownManagers[rank]->triggerExit();
                     ranksNumberOfPayloads[rank]++;

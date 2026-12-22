@@ -1,4 +1,5 @@
-# Adds the DDR5 self-refresh, mode-register/MPC, RCD, and DIMM fields to the fetched DRAMUtils header.
+# Adds the DDR5 self-refresh, mode-register/MPC, RCD, DIMM, PHY timing, signal integrity,
+# and analog training fields to the fetched DRAMUtils header.
 
 if(NOT DEFINED DRAMUTILS_SOURCE_DIR)
     message(FATAL_ERROR "DRAMUTILS_SOURCE_DIR is not set")
@@ -272,6 +273,23 @@ endif()
 string(FIND "${content}" "PHY_CA_Latency_PerDIMM;" per_dimm_phy_field_pos)
 if(per_dimm_phy_field_pos EQUAL -1)
     message(FATAL_ERROR "Failed to add per-DIMM PHY timing fields to ${header}")
+endif()
+
+string(FIND "${content}" "double PHY_DriveImpedance;" has_phy_si_fields)
+if(has_phy_si_fields EQUAL -1)
+    string(REPLACE
+        "    std::optional<std::vector<uint64_t>> PHY_Write_Latency_PerDIMM;\n};"
+        "    std::optional<std::vector<uint64_t>> PHY_Write_Latency_PerDIMM;\n    double PHY_DriveImpedance;\n    double PHY_Crosstalk;\n    double PHY_Jitter;\n    double PHY_MinEyeHeight;\n    double PHY_MinEyeWidth;\n    uint64_t PHY_AnalogTraining;\n};"
+        content "${content}")
+    string(REPLACE
+        "                            PHY_Write_Latency_PerDIMM))"
+        "                            PHY_Write_Latency_PerDIMM,\n                            PHY_DriveImpedance,\n                            PHY_Crosstalk,\n                            PHY_Jitter,\n                            PHY_MinEyeHeight,\n                            PHY_MinEyeWidth,\n                            PHY_AnalogTraining))"
+        content "${content}")
+endif()
+
+string(FIND "${content}" "double PHY_DriveImpedance;" phy_si_field_pos)
+if(phy_si_field_pos EQUAL -1)
+    message(FATAL_ERROR "Failed to add PHY signal integrity and training fields to ${header}")
 endif()
 
 file(WRITE "${header}" "${content}")

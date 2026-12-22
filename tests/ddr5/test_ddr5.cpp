@@ -931,6 +931,94 @@ TEST(DDR5MemSpec, PhyTimingFields)
     EXPECT_EQ(readStrobe.end, tunedSpec.tRL + tunedSpec.tDBReadLatency + tBurst);
 }
 
+TEST(DDR5MemSpec, SignalIntegrityAndAnalogTrainingFields)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    DRAMSys::MemSpecDDR5 defaults(raw);
+    EXPECT_FALSE(defaults.signalIntegrityEnabled());
+    EXPECT_FALSE(defaults.usesAnalogTraining());
+    EXPECT_FALSE(
+        defaults.evaluateSignalIntegrity(DRAMSys::MemSpecDDR5::PhyLinkType::CA).valid);
+
+    auto tuned = raw;
+    tuned.memtimingspec.PHY_DriveImpedance = 50.0;
+    tuned.memtimingspec.PHY_Crosstalk = 0.1;
+    tuned.memtimingspec.PHY_Jitter = 0.2;
+    tuned.memtimingspec.PHY_MinEyeHeight = 0.4;
+    tuned.memtimingspec.PHY_MinEyeWidth = 0.1;
+    tuned.memtimingspec.PHY_AnalogTraining = 1;
+    tuned.memimpedancespec.ca_termination = true;
+    tuned.memimpedancespec.ca_R_eq = 50.0;
+    tuned.memimpedancespec.ca_dyn_E = 1.2e-12;
+    tuned.memimpedancespec.rdq_termination = true;
+    tuned.memimpedancespec.rdq_R_eq = 50.0;
+    tuned.memimpedancespec.rdq_dyn_E = 1.0e-12;
+    tuned.memimpedancespec.rdqs_termination = true;
+    tuned.memimpedancespec.rdqs_R_eq = 50.0;
+    tuned.memimpedancespec.rdqs_dyn_E = 2.0e-12;
+    tuned.memimpedancespec.wdq_termination = true;
+    tuned.memimpedancespec.wdq_R_eq = 50.0;
+    tuned.memimpedancespec.wdq_dyn_E = 3.0e-12;
+    tuned.memimpedancespec.wdqs_termination = true;
+    tuned.memimpedancespec.wdqs_R_eq = 50.0;
+    tuned.memimpedancespec.wdqs_dyn_E = 4.0e-12;
+    DRAMSys::MemSpecDDR5 memSpec(tuned);
+
+    EXPECT_TRUE(memSpec.signalIntegrityEnabled());
+    EXPECT_TRUE(memSpec.usesAnalogTraining());
+    const double vddq = tuned.mempowerspec.vddq;
+    const double tCKSeconds = memSpec.tCK.to_seconds();
+    const double bitTime =
+        tCKSeconds / static_cast<double>(tuned.memarchitecturespec.dataRate);
+    const double expectedEyeHeight = vddq * 0.5 * (1.0 - 0.1);
+    const double expectedEyeWidth = bitTime - tCKSeconds * 0.2;
+
+    const auto ca = memSpec.evaluateSignalIntegrity(DRAMSys::MemSpecDDR5::PhyLinkType::CA);
+    EXPECT_TRUE(ca.valid);
+    EXPECT_NEAR(ca.eyeHeightVolts, expectedEyeHeight, 1e-12);
+    EXPECT_NEAR(ca.eyeHeightMarginVolts, expectedEyeHeight - 0.4, 1e-12);
+    EXPECT_NEAR(ca.eyeWidthSeconds, expectedEyeWidth, 1e-15);
+    EXPECT_NEAR(ca.eyeWidthMarginSeconds, expectedEyeWidth - tCKSeconds * 0.1, 1e-15);
+    EXPECT_NEAR(ca.dynamicCurrentAmps, 1.2e-12 / (vddq * bitTime), 1e-12);
+
+    const auto read = memSpec.evaluateSignalIntegrity(DRAMSys::MemSpecDDR5::PhyLinkType::Read);
+    EXPECT_TRUE(read.valid);
+    EXPECT_NEAR(read.eyeHeightVolts, expectedEyeHeight, 1e-12);
+    EXPECT_NEAR(read.dynamicCurrentAmps, (1.0e-12 + 2.0e-12) / (vddq * bitTime), 1e-12);
+
+    const auto write = memSpec.evaluateSignalIntegrity(DRAMSys::MemSpecDDR5::PhyLinkType::Write);
+    EXPECT_TRUE(write.valid);
+    EXPECT_NEAR(write.eyeHeightVolts, expectedEyeHeight, 1e-12);
+    EXPECT_NEAR(write.dynamicCurrentAmps, (3.0e-12 + 4.0e-12) / (vddq * bitTime), 1e-12);
+
+    auto unterminated = tuned;
+    unterminated.memimpedancespec.ca_termination = false;
+    DRAMSys::MemSpecDDR5 unterminatedSpec(unterminated);
+    const auto unterminatedCa =
+        unterminatedSpec.evaluateSignalIntegrity(DRAMSys::MemSpecDDR5::PhyLinkType::CA);
+    EXPECT_NEAR(unterminatedCa.eyeHeightVolts, vddq * (1.0 - 0.1), 1e-12);
+
+    const auto& training = memSpec.getAnalogTrainingCommands();
+    ASSERT_EQ(training.size(), 10U);
+    EXPECT_EQ(static_cast<uint8_t>(training[0]), static_cast<uint8_t>(DRAMSys::Command::MPC));
+    EXPECT_EQ(training[0].getOpcode(), DRAMSys::Command::MPC_CSTMX);
+    EXPECT_EQ(training[1].getOpcode(), DRAMSys::Command::MPC_CSTMN);
+    EXPECT_EQ(training[2].getOpcode(), DRAMSys::Command::MPC_CATM);
+    EXPECT_EQ(training[3].getOpcode(), DRAMSys::Command::MPC_DQSOSCSP);
+    EXPECT_EQ(training[4].getOpcode(), DRAMSys::Command::MPC_DQSOSCST);
+    EXPECT_EQ(static_cast<uint8_t>(training[5]),
+              static_cast<uint8_t>(DRAMSys::Command::VREFCA));
+    EXPECT_EQ(static_cast<uint8_t>(training[6]),
+              static_cast<uint8_t>(DRAMSys::Command::VREFCS));
+    EXPECT_EQ(static_cast<uint8_t>(training[7]), static_cast<uint8_t>(DRAMSys::Command::MRW));
+    EXPECT_EQ(training[7].getOpcode(), 0x70);
+    EXPECT_EQ(training[8].getOpcode(), DRAMSys::Command::MPC_ZQCST);
+    EXPECT_EQ(training[9].getOpcode(), DRAMSys::Command::MPC_ZQCLH);
+}
+
 TEST(DDR5MemSpec, PhyHostIntervalIncludesRcdAndDataBufferDelay)
 {
     auto variant = parseDDR5MemSpec();
@@ -1919,6 +2007,68 @@ TEST_F(DDR5DeathTest, InvalidPerDimmPhyConfigStops)
     EXPECT_DEATH(
         constructChecker(launchSpec, defaultMcConfig()),
         "PHY_Write_Latency requires write data to launch before the write command");
+}
+
+TEST_F(DDR5DeathTest, SignalIntegrityAndTrainingConfigStops)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+
+    auto valid = raw;
+    valid.memtimingspec.PHY_DriveImpedance = 50.0;
+    valid.memtimingspec.PHY_Crosstalk = 0.1;
+    valid.memtimingspec.PHY_Jitter = 0.1;
+    valid.memtimingspec.PHY_MinEyeHeight = 0.4;
+    valid.memtimingspec.PHY_MinEyeWidth = 0.1;
+    valid.memtimingspec.PHY_AnalogTraining = 1;
+    valid.memimpedancespec.ca_termination = true;
+    valid.memimpedancespec.ca_R_eq = 50.0;
+    valid.memimpedancespec.ca_dyn_E = 1e-12;
+    valid.memimpedancespec.rdq_termination = true;
+    valid.memimpedancespec.rdq_R_eq = 50.0;
+    valid.memimpedancespec.rdq_dyn_E = 1e-12;
+    valid.memimpedancespec.rdqs_termination = true;
+    valid.memimpedancespec.rdqs_R_eq = 50.0;
+    valid.memimpedancespec.rdqs_dyn_E = 1e-12;
+    valid.memimpedancespec.wdq_termination = true;
+    valid.memimpedancespec.wdq_R_eq = 50.0;
+    valid.memimpedancespec.wdq_dyn_E = 1e-12;
+    valid.memimpedancespec.wdqs_termination = true;
+    valid.memimpedancespec.wdqs_R_eq = 50.0;
+    valid.memimpedancespec.wdqs_dyn_E = 1e-12;
+
+    auto badDrive = raw;
+    badDrive.memtimingspec.PHY_DriveImpedance = -1.0;
+    EXPECT_DEATH(constructMemSpec(badDrive), "PHY_DriveImpedance must be nonnegative");
+
+    auto badCrosstalk = raw;
+    badCrosstalk.memtimingspec.PHY_Crosstalk = 1.0;
+    EXPECT_DEATH(constructMemSpec(badCrosstalk), "PHY_Crosstalk must be between 0 and 1");
+
+    auto badJitter = raw;
+    badJitter.memtimingspec.PHY_Jitter = -0.1;
+    EXPECT_DEATH(constructMemSpec(badJitter), "PHY_Jitter must be nonnegative");
+
+    auto badTraining = raw;
+    badTraining.memtimingspec.PHY_AnalogTraining = 2;
+    EXPECT_DEATH(constructMemSpec(badTraining), "PHY_AnalogTraining must be 0 or 1");
+
+    auto badTermination = valid;
+    badTermination.memimpedancespec.ca_R_eq = 0.0;
+    EXPECT_DEATH(constructMemSpec(badTermination),
+                 "ca_R_eq must be positive for terminated signals");
+
+    auto badEyeHeight = valid;
+    badEyeHeight.memtimingspec.PHY_MinEyeHeight = 2.0;
+    EXPECT_DEATH(constructMemSpec(badEyeHeight),
+                 "PHY signal integrity check failed for CA link");
+
+    auto badEyeWidth = valid;
+    badEyeWidth.memtimingspec.PHY_Jitter = 0.45;
+    EXPECT_DEATH(constructMemSpec(badEyeWidth),
+                 "PHY signal integrity check failed for CA link");
 }
 
 TEST_F(DDR5DeathTest, ModeCommandsRequireAllBanksIdle)
@@ -4343,6 +4493,129 @@ TEST_F(DDR5SimulationTest, ControllerModeRegisterReadStrictCmdMuxPendingRead)
 
     sqlite3_close(db);
     std::filesystem::remove(databasePath);
+}
+
+TEST_F(DDR5SimulationTest, AnalogTrainingRunsBeforeFirstRankAccess)
+{
+    using sc_core::SC_NS;
+    using sc_core::SC_US;
+    using sc_core::sc_time;
+
+    constexpr const char* databasePath = "ddr5-analog-training.tdb";
+    std::filesystem::remove(databasePath);
+
+    DRAMSys::Config::Configuration config =
+        DRAMSys::Config::from_path("ddr5/config-2rank.json");
+    config.mcconfig.RefreshPolicy = DRAMSys::Config::RefreshPolicyType::NoRefresh;
+    config.mcconfig.PowerDownPolicy = DRAMSys::Config::PowerDownPolicyType::NoPowerDown;
+    config.mcconfig.RefreshManagement = false;
+    config.simconfig.DatabaseRecording = true;
+    config.simconfig.PowerAnalysis = false;
+    config.simulationid = "ddr5-analog-training";
+    auto& raw = std::get<DRAMUtils::MemSpec::MemSpecDDR5>(config.memspec.getVariant());
+    raw.memtimingspec.PHY_DriveImpedance = 50.0;
+    raw.memtimingspec.PHY_Crosstalk = 0.1;
+    raw.memtimingspec.PHY_Jitter = 0.1;
+    raw.memtimingspec.PHY_MinEyeHeight = 0.3;
+    raw.memtimingspec.PHY_MinEyeWidth = 0.1;
+    raw.memtimingspec.PHY_AnalogTraining = 1;
+    raw.memimpedancespec.ca_termination = true;
+    raw.memimpedancespec.ca_R_eq = 50.0;
+    raw.memimpedancespec.rdq_termination = true;
+    raw.memimpedancespec.rdq_R_eq = 50.0;
+    raw.memimpedancespec.rdqs_termination = true;
+    raw.memimpedancespec.rdqs_R_eq = 50.0;
+    raw.memimpedancespec.wdq_termination = true;
+    raw.memimpedancespec.wdq_R_eq = 50.0;
+    raw.memimpedancespec.wdqs_termination = true;
+    raw.memimpedancespec.wdqs_R_eq = 50.0;
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+    EXPECT_TRUE(memSpec.usesAnalogTraining());
+
+    const sc_time limit(5, SC_US);
+    {
+        DRAMSys::DRAMSys dramsys("DDR5AnalogTrainingSimulation", config);
+        DRAMSys::PhysicalStorage storage(dramsys.memorySize());
+        dramsys.setBackingStore(storage.data());
+        DRAMSys::MemoryManager memoryManager(true);
+        Ddr5SequenceInitiator initiator("initiator", memoryManager);
+        initiator.iSocket.bind(dramsys.tSocket);
+
+        Ddr5InitiatorRequest read;
+        read.startTime = sc_time(0, SC_NS);
+        read.address = 1ULL << 33;
+        initiator.append(read);
+
+        sc_core::sc_start(limit);
+        EXPECT_TRUE(initiator.completed);
+        EXPECT_TRUE(initiator.allOk);
+        EXPECT_EQ(initiator.responseTimes.size(), 1U);
+        EXPECT_LT(sc_core::sc_time_stamp(), limit);
+    }
+
+    sqlite3* db = nullptr;
+    ASSERT_EQ(sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+    struct StrobeRow
+    {
+        std::string name;
+        long long begin;
+        int rank;
+    };
+    std::vector<StrobeRow> rows;
+    {
+        sqlite3_stmt* statement = nullptr;
+        ASSERT_EQ(sqlite3_prepare_v2(
+                      db,
+                      "SELECT c.name, cs.begin, cs.rank FROM command_strobes cs "
+                      "JOIN commands c ON c.id = cs.command_id "
+                      "ORDER BY cs.begin, cs.id",
+                      -1,
+                      &statement,
+                      nullptr),
+                  SQLITE_OK);
+        while (statement != nullptr && sqlite3_step(statement) == SQLITE_ROW)
+        {
+            const auto* name = sqlite3_column_text(statement, 0);
+            rows.push_back({name != nullptr ? reinterpret_cast<const char*>(name) : "",
+                            sqlite3_column_int64(statement, 1),
+                            sqlite3_column_int(statement, 2)});
+        }
+        sqlite3_finalize(statement);
+    }
+    sqlite3_close(db);
+    std::filesystem::remove(databasePath);
+
+    auto isTraining = [](const std::string& name)
+    {
+        return name == "MPC" || name == "MRW" || name == "VREFCA" || name == "VREFCS";
+    };
+    std::vector<std::string> trainingNames;
+    bool foundRank1Act = false;
+    long long firstActBegin = 0;
+    for (const StrobeRow& row : rows)
+    {
+        if (isTraining(row.name))
+        {
+            EXPECT_EQ(row.rank, 1) << "training command " << row.name;
+            trainingNames.push_back(row.name);
+        }
+        if (row.name == "ACT" && row.rank == 1 && !foundRank1Act)
+        {
+            foundRank1Act = true;
+            firstActBegin = row.begin;
+        }
+    }
+    EXPECT_TRUE(foundRank1Act);
+    const std::vector<std::string> expectedTraining = {
+        "MPC", "MPC", "MPC", "MPC", "MPC",
+        "VREFCA", "VREFCS", "MRW", "MPC", "MPC"};
+    EXPECT_EQ(trainingNames, expectedTraining);
+    for (const StrobeRow& row : rows)
+    {
+        if (isTraining(row.name))
+            EXPECT_LT(row.begin, firstActBegin)
+                << "training command " << row.name << " after ACT";
+    }
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)

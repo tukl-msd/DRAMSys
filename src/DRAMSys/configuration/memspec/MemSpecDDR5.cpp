@@ -1,8 +1,10 @@
 #include "MemSpecDDR5.h"
 
 #include <algorithm>
+#include <cmath>
 #include <iostream>
 #include <optional>
+#include <utility>
 
 using namespace sc_core;
 using namespace tlm;
@@ -188,6 +190,12 @@ MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
                              memSpec.memarchitecturespec.nbrOfDIMMsPerChannel,
                              tCK,
                              "PHY_Write_Latency_PerDIMM")),
+    phyDriveImpedance(memSpec.memtimingspec.PHY_DriveImpedance),
+    phyCrosstalk(memSpec.memtimingspec.PHY_Crosstalk),
+    phyJitter(memSpec.memtimingspec.PHY_Jitter),
+    phyMinEyeHeight(memSpec.memtimingspec.PHY_MinEyeHeight),
+    phyMinEyeWidth(memSpec.memtimingspec.PHY_MinEyeWidth),
+    phyAnalogTraining(memSpec.memtimingspec.PHY_AnalogTraining != 0),
     dimmsPerChannel(memSpec.memarchitecturespec.nbrOfDIMMsPerChannel),
     ranksPerDIMM(memSpec.memarchitecturespec.nbrOfDIMMRanks),
     dimmType(parseDimmType(memSpec.memarchitecturespec.dimmType)),
@@ -257,6 +265,111 @@ MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
             if (latency != SC_ZERO_TIME)
                 SC_REPORT_FATAL("MemSpecDDR5", "RCD_LatencyAdder must be zero for UDIMM.");
         }
+    }
+    auto requireNonNegative = [](double value, const char* name)
+    {
+        if (!std::isfinite(value) || value < 0.0)
+            SC_REPORT_FATAL("MemSpecDDR5",
+                            (std::string(name) + " must be nonnegative.").c_str());
+    };
+    requireNonNegative(phyDriveImpedance, "PHY_DriveImpedance");
+    requireNonNegative(phyJitter, "PHY_Jitter");
+    requireNonNegative(phyMinEyeHeight, "PHY_MinEyeHeight");
+    requireNonNegative(phyMinEyeWidth, "PHY_MinEyeWidth");
+    if (!std::isfinite(phyCrosstalk) || phyCrosstalk < 0.0 || phyCrosstalk >= 1.0)
+        SC_REPORT_FATAL("MemSpecDDR5", "PHY_Crosstalk must be between 0 and 1.");
+    if (memSpec.memtimingspec.PHY_AnalogTraining > 1)
+        SC_REPORT_FATAL("MemSpecDDR5", "PHY_AnalogTraining must be 0 or 1.");
+
+    if (phyDriveImpedance > 0.0)
+    {
+        const double vddq = memSpec.mempowerspec.vddq;
+        const uint64_t dataRate = memSpec.memarchitecturespec.dataRate;
+        if (!std::isfinite(vddq) || vddq <= 0.0)
+            SC_REPORT_FATAL(
+                "MemSpecDDR5",
+                "PHY signal integrity check requires positive VDDQ.");
+        if (dataRate == 0)
+            SC_REPORT_FATAL(
+                "MemSpecDDR5",
+                "PHY signal integrity check requires positive dataRate.");
+        const auto& impedance = memSpec.memimpedancespec;
+        const auto requireTermination = [&](bool terminated, double resistance,
+                                            const char* name)
+        {
+            if (terminated && (!std::isfinite(resistance) || resistance <= 0.0))
+                SC_REPORT_FATAL("MemSpecDDR5",
+                                (std::string(name) +
+                                 " must be positive for terminated signals.")
+                                    .c_str());
+        };
+        requireTermination(impedance.ca_termination, impedance.ca_R_eq, "ca_R_eq");
+        requireTermination(impedance.rdq_termination, impedance.rdq_R_eq, "rdq_R_eq");
+        requireTermination(impedance.rdqs_termination, impedance.rdqs_R_eq, "rdqs_R_eq");
+        requireTermination(impedance.wdq_termination, impedance.wdq_R_eq, "wdq_R_eq");
+        requireTermination(impedance.wdqs_termination, impedance.wdqs_R_eq, "wdqs_R_eq");
+
+        const double bitTime = tCK.to_seconds() / static_cast<double>(dataRate);
+        const double jitterSeconds = tCK.to_seconds() * phyJitter;
+        const double minEyeWidthSeconds = tCK.to_seconds() * phyMinEyeWidth;
+        const auto factorFor = [&](bool terminated, double resistance)
+        { return terminated ? resistance / (phyDriveImpedance + resistance) : 1.0; };
+        auto evaluate = [&](PhyLinkType link,
+                            bool firstTerminated,
+                            double firstResistance,
+                            double firstEnergy,
+                            std::optional<std::pair<bool, double>> secondTermination,
+                            double secondEnergy)
+        {
+            double factor = factorFor(firstTerminated, firstResistance);
+            double energy = firstEnergy;
+            if (secondTermination.has_value())
+            {
+                factor = std::min(factor,
+                                  factorFor(secondTermination->first,
+                                            secondTermination->second));
+                energy += secondEnergy;
+            }
+            PhySignalIntegrityMetrics metrics;
+            metrics.eyeHeightVolts = vddq * factor * (1.0 - phyCrosstalk);
+            metrics.eyeHeightMarginVolts = metrics.eyeHeightVolts - phyMinEyeHeight;
+            metrics.eyeWidthSeconds = bitTime - jitterSeconds;
+            metrics.eyeWidthMarginSeconds = metrics.eyeWidthSeconds - minEyeWidthSeconds;
+            metrics.dynamicCurrentAmps = energy / (vddq * bitTime);
+            metrics.valid =
+                metrics.eyeHeightMarginVolts >= 0.0 && metrics.eyeWidthMarginSeconds >= 0.0;
+            signalIntegrityMetrics[static_cast<std::size_t>(link)] = metrics;
+            if (!metrics.valid)
+            {
+                const char* name = link == PhyLinkType::CA
+                                       ? "CA"
+                                       : (link == PhyLinkType::Read ? "read" : "write");
+                SC_REPORT_FATAL("MemSpecDDR5",
+                                (std::string("PHY signal integrity check failed for ") +
+                                 name + " link.")
+                                    .c_str());
+            }
+        };
+        evaluate(PhyLinkType::CA,
+                 impedance.ca_termination,
+                 impedance.ca_R_eq,
+                 impedance.ca_dyn_E,
+                 std::nullopt,
+                 0.0);
+        evaluate(PhyLinkType::Read,
+                 impedance.rdq_termination,
+                 impedance.rdq_R_eq,
+                 impedance.rdq_dyn_E,
+                 std::pair<bool, double>{impedance.rdqs_termination,
+                                         impedance.rdqs_R_eq},
+                 impedance.rdqs_dyn_E);
+        evaluate(PhyLinkType::Write,
+                 impedance.wdq_termination,
+                 impedance.wdq_R_eq,
+                 impedance.wdq_dyn_E,
+                 std::pair<bool, double>{impedance.wdqs_termination,
+                                         impedance.wdqs_R_eq},
+                 impedance.wdqs_dyn_E);
     }
     if (dimmType != DimmType::LRDIMM &&
         (memSpec.memtimingspec.DB_ReadLatency != 0 ||
@@ -514,6 +627,29 @@ sc_time MemSpecDDR5::getEcsOperationTime() const
 bool MemSpecDDR5::requiresMaskedWrite(const tlm::tlm_generic_payload& payload) const
 {
     return !allBytesEnabled(payload);
+}
+
+MemSpecDDR5::PhySignalIntegrityMetrics
+MemSpecDDR5::evaluateSignalIntegrity(PhyLinkType link) const
+{
+    return signalIntegrityMetrics[static_cast<std::size_t>(link)];
+}
+
+const std::vector<Command>& MemSpecDDR5::getAnalogTrainingCommands() const
+{
+    static const std::vector<Command> commands = {
+        Command(Command::MPC, Command::MPC_CSTMX),
+        Command(Command::MPC, Command::MPC_CSTMN),
+        Command(Command::MPC, Command::MPC_CATM),
+        Command(Command::MPC, Command::MPC_DQSOSCSP),
+        Command(Command::MPC, Command::MPC_DQSOSCST),
+        Command(Command::VREFCA),
+        Command(Command::VREFCS),
+        Command(Command::MRW, 0x70),
+        Command(Command::MPC, Command::MPC_ZQCST),
+        Command(Command::MPC, Command::MPC_ZQCLH),
+    };
+    return commands;
 }
 
 } // namespace DRAMSys

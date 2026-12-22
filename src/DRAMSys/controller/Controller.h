@@ -156,6 +156,22 @@ private:
         Command command = Command::NOP;
     };
     ControllerVector<Rank, std::deque<PendingModeRegisterRead>> pendingModeRegisterReads;
+
+    struct AnalogTrainingState
+    {
+        enum class State : uint8_t
+        {
+            Idle,
+            Active,
+            Done
+        };
+        State state = State::Idle;
+        std::size_t nextCommand = 0;
+        std::unique_ptr<tlm::tlm_generic_payload> payload;
+    };
+    ControllerVector<Rank, AnalogTrainingState> analogTrainingStates;
+    std::vector<Command> analogTrainingCommands;
+    bool analogTrainingEnabled = false;
     std::vector<std::unique_ptr<tlm::tlm_generic_payload>> prechargeAllPayloads;
 
     uint64_t nextChannelPayloadIDToAppend = 1;
@@ -175,6 +191,9 @@ private:
     getResponseDelay(Command command, const tlm::tlm_generic_payload& trans) const;
     [[nodiscard]] bool rankBanksPrecharged(Rank rank) const;
     [[nodiscard]] std::optional<ReadyCommand> getPendingModeRegisterReadCommand(Rank rank);
+    void startAnalogTraining(Rank rank);
+    [[nodiscard]] std::optional<ReadyCommand> getNextAnalogTrainingCommand(Rank rank);
+    [[nodiscard]] bool isAnalogTrainingPayload(const tlm::tlm_generic_payload& trans) const;
 
     sc_core::sc_event beginReqEvent, endRespEvent, controllerEvent, dataResponseEvent;
 

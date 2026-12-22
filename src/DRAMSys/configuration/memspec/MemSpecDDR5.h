@@ -7,6 +7,7 @@
 
 #include <DRAMUtils/memspec/standards/MemSpecDDR5.h>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -32,6 +33,22 @@ public:
         DDR,
         SDR1,
         SDR2
+    };
+    enum class PhyLinkType : uint8_t
+    {
+        CA,
+        Read,
+        Write
+    };
+
+    struct PhySignalIntegrityMetrics
+    {
+        double eyeHeightVolts = 0.0;
+        double eyeHeightMarginVolts = 0.0;
+        double eyeWidthSeconds = 0.0;
+        double eyeWidthMarginSeconds = 0.0;
+        double dynamicCurrentAmps = 0.0;
+        bool valid = false;
     };
 
     const sc_core::sc_time tRAS;
@@ -92,6 +109,12 @@ public:
     const std::vector<sc_core::sc_time> tPHYCA;
     const std::vector<sc_core::sc_time> tPHYRead;
     const std::vector<sc_core::sc_time> tPHYWrite;
+    const double phyDriveImpedance;
+    const double phyCrosstalk;
+    const double phyJitter;
+    const double phyMinEyeHeight;
+    const double phyMinEyeWidth;
+    const bool phyAnalogTraining;
 
     const uint64_t dimmsPerChannel;
     const uint64_t ranksPerDIMM;
@@ -143,11 +166,19 @@ public:
     [[nodiscard]] double getQcaCommandHoldInCycles() const;
     [[nodiscard]] TimeInterval getQcaCommandInterval(Command command,
                                                     std::size_t dimmRelative) const;
-    [[nodiscard]] TimeInterval
-    getHostDataStrobeInterval(Command command, std::size_t dimmRelative) const;
+        [[nodiscard]] TimeInterval
+getHostDataStrobeInterval(Command command, std::size_t dimmRelative) const;
     [[nodiscard]] sc_core::sc_time getEcsOperationTime() const;
+    [[nodiscard]] bool signalIntegrityEnabled() const
+    {
+        return phyDriveImpedance > 0.0;
+    }
+    [[nodiscard]] bool usesAnalogTraining() const { return phyAnalogTraining; }
+    [[nodiscard]] PhySignalIntegrityMetrics evaluateSignalIntegrity(PhyLinkType link) const;
+    [[nodiscard]] const std::vector<Command>& getAnalogTrainingCommands() const;
 
 private:
+    std::array<PhySignalIntegrityMetrics, 3> signalIntegrityMetrics{};
     unsigned raaimt;
     unsigned raammt;
     unsigned raadec;
