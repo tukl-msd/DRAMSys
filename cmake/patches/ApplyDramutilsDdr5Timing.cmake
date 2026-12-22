@@ -240,4 +240,21 @@ if(ecc_field_pos EQUAL -1)
     message(FATAL_ERROR "Failed to add on-die ECC fields to ${header}")
 endif()
 
+string(FIND "${content}" "uint64_t PHY_CA_Latency;" has_phy_fields)
+if(has_phy_fields EQUAL -1)
+    string(REPLACE
+        "    uint64_t ECSint;\n};"
+        "    uint64_t ECSint;\n    uint64_t PHY_CA_Latency;\n    uint64_t PHY_Read_Latency;\n    uint64_t PHY_Write_Latency;\n};"
+        content "${content}")
+    string(REPLACE
+        "                            ECSint))"
+        "                            ECSint,\n                            PHY_CA_Latency,\n                            PHY_Read_Latency,\n                            PHY_Write_Latency))"
+        content "${content}")
+endif()
+
+string(FIND "${content}" "uint64_t PHY_CA_Latency;" phy_field_pos)
+if(phy_field_pos EQUAL -1)
+    message(FATAL_ERROR "Failed to add PHY timing fields to ${header}")
+endif()
+
 file(WRITE "${header}" "${content}")

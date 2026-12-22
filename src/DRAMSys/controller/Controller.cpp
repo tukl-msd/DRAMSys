@@ -428,6 +428,18 @@ void Controller::controllerMethod()
                 numberOfActivates++;
             }
 
+            sc_time commandDelay = config.phyDelayFw;
+#ifdef DDR5_SIM
+            const auto* ddr5Spec = dynamic_cast<const MemSpecDDR5*>(&memSpec);
+            sc_time ddr5RcdDelay = SC_ZERO_TIME;
+            if (ddr5Spec != nullptr)
+            {
+                const std::size_t dimmRelative =
+                    static_cast<std::size_t>(rank) / ddr5Spec->ranksPerDIMM;
+                ddr5RcdDelay = ddr5Spec->tRCDLatency[dimmRelative];
+                commandDelay = ddr5Spec->tPHYCA + ddr5RcdDelay;
+            }
+#endif
             if (command.isCasCommand())
             {
                 numberOfCasCommands++;
@@ -442,14 +454,21 @@ void Controller::controllerMethod()
                 scheduler->removeRequest(*trans);
                 manageRequests(config.thinkDelayFw);
 
-                sc_time phyDelayBwEff = trans->is_read()
-                                ? config.phyDelayBw
-                                : SC_ZERO_TIME;
-
-                respQueue->insertPayload(trans,
-                                         sc_time_stamp() + config.phyDelayFw +
-                                             memSpec.getIntervalOnDataStrobe(command, *trans).end +
-                                             phyDelayBwEff + config.thinkDelayBw);
+                sc_time responseDelay = config.phyDelayFw +
+                                        memSpec.getIntervalOnDataStrobe(command, *trans).end +
+                                        (trans->is_read() ? config.phyDelayBw : SC_ZERO_TIME) +
+                                        config.thinkDelayBw;
+#ifdef DDR5_SIM
+                if (ddr5Spec != nullptr)
+                {
+                    const TimeInterval hostInterval =
+                        ddr5Spec->getHostDataStrobeInterval(command, ddr5RcdDelay);
+                    responseDelay = hostInterval.end + config.thinkDelayBw;
+                    if (!trans->is_read())
+                        responseDelay += ddr5Spec->tPHYWrite;
+                }
+#endif
+                respQueue->insertPayload(trans, sc_time_stamp() + responseDelay);
 
                 sc_time triggerTime = respQueue->getTriggerTime();
                 if (triggerTime != sc_max_time())
@@ -460,7 +479,7 @@ void Controller::controllerMethod()
             if (ranksNumberOfPayloads[rank] == 0)
                 powerDownManagers[rank]->triggerEntry();
 
-            auto delay = config.phyDelayFw;
+            auto delay = commandDelay;
             CommandExtension ext{command, static_cast<Channel>(controllerID)};
             trans->set_extension<CommandExtension>(&ext);
             iSocket->b_transport(*trans, delay);

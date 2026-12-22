@@ -23,6 +23,9 @@ public:
     [[nodiscard]] sc_core::sc_time timeToSatisfyConstraints(Command command, const tlm::tlm_generic_payload& payload, int controllerID) const override;
     void insert(Command command, const tlm::tlm_generic_payload& payload, int controllerID) override;
     [[nodiscard]] sc_core::sc_time getDataBufferDelay(Command command) const;
+    [[nodiscard]] sc_core::sc_time getPhyCommandDelay() const;
+    [[nodiscard]] sc_core::sc_time getPhyReadDelay() const;
+    [[nodiscard]] sc_core::sc_time getPhyWriteDelay() const;
 
 private:
     static constexpr std::size_t kMpcTargetCount = 3;
@@ -76,9 +79,23 @@ private:
     };
     std::vector<ModuleActivity> moduleActivities;
 
+    struct HostDataWindow
+    {
+        sc_core::sc_time start;
+        sc_core::sc_time end;
+    };
+    std::vector<std::vector<HostDataWindow>> hostReadWindows;
+    std::vector<std::vector<HostDataWindow>> hostWriteWindows;
+
     void validateEcsInterval(Command command,
                              Rank rank,
                              const sc_core::sc_time& currentTime) const;
+    [[nodiscard]] sc_core::sc_time applyHostDataBusConstraints(
+        Command command,
+        std::size_t dimmRelative,
+        int controllerID,
+        sc_core::sc_time candidateHost) const;
+    void pruneHostDataWindows(const sc_core::sc_time& currentTime);
 
     [[nodiscard]] sc_core::sc_time
     applyModuleDieLimits(Command command,

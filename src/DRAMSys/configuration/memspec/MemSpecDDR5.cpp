@@ -94,8 +94,11 @@ MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
     tRTP(tCK * memSpec.memtimingspec.RTP),
     tRL(tCK * memSpec.memtimingspec.RL),
     tRPRE(tCK * memSpec.memtimingspec.RPRE),
+    tRPST(tCK * memSpec.memtimingspec.RPST),
+    tRDDQS(tCK * memSpec.memtimingspec.RDDQS),
     tWL(tCK * memSpec.memtimingspec.WL),
     tWPRE(tCK * memSpec.memtimingspec.WPRE),
+    tWPST(tCK * memSpec.memtimingspec.WPST),
     tWR(tCK * memSpec.memtimingspec.WR),
     tPPD(tCK * memSpec.memtimingspec.PPD),
     tRFC((memSpec.memarchitecturespec.RefMode == RefModeTypeDDR5::REF_MODE_2) ?
@@ -143,6 +146,9 @@ MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
     tZQLAT(tCK * memSpec.memtimingspec.ZQLAT),
     tECSc(tCK * static_cast<double>(memSpec.memtimingspec.ECSc)),
     tECSint(tCK * static_cast<double>(memSpec.memtimingspec.ECSint)),
+    tPHYCA(tCK * static_cast<double>(memSpec.memtimingspec.PHY_CA_Latency)),
+    tPHYRead(tCK * static_cast<double>(memSpec.memtimingspec.PHY_Read_Latency)),
+    tPHYWrite(tCK * static_cast<double>(memSpec.memtimingspec.PHY_Write_Latency)),
     dimmsPerChannel(memSpec.memarchitecturespec.nbrOfDIMMsPerChannel),
     ranksPerDIMM(memSpec.memarchitecturespec.nbrOfDIMMRanks),
     dimmType(parseDimmType(memSpec.memarchitecturespec.dimmType)),
@@ -351,6 +357,38 @@ MemSpecDDR5::getIntervalOnDataStrobe(Command command,
 
     SC_REPORT_FATAL("MemSpec", "Method was called with invalid argument");
     throw;
+}
+
+TimeInterval MemSpecDDR5::getHostDataStrobeInterval(Command command,
+                                                   sc_time rcdLatency) const
+{
+    const sc_time commandToDram = tPHYCA + rcdLatency;
+    if (command == Command::RD || command == Command::RDA)
+    {
+        const sc_time dataStart =
+            commandToDram + tRL + tRDDQS + tDBReadLatency + tPHYRead;
+        const sc_time windowStart =
+            (dataStart > tRPRE) ? dataStart - tRPRE : SC_ZERO_TIME;
+        return {windowStart, dataStart + burstDuration + tRPST};
+    }
+    if (command == Command::WR || command == Command::WRA || command == Command::MWR ||
+        command == Command::MWRA)
+    {
+        const sc_time dataArrival = commandToDram + tWL + tDBWriteLatency;
+        if (tPHYWrite > dataArrival)
+        {
+            SC_REPORT_FATAL(
+                "MemSpecDDR5",
+                "PHY_Write_Latency requires write data to launch before the write command.");
+            return {};
+        }
+        const sc_time dataLaunch = dataArrival - tPHYWrite;
+        const sc_time windowStart =
+            (dataLaunch > tWPRE) ? dataLaunch - tWPRE : SC_ZERO_TIME;
+        return {windowStart, dataLaunch + burstDuration + tWPST};
+    }
+    SC_REPORT_FATAL("MemSpecDDR5", "Method was called with invalid argument");
+    return {};
 }
 
 sc_time MemSpecDDR5::getDataBufferDelay(Command command) const

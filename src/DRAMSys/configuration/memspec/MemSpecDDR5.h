@@ -40,8 +40,11 @@ public:
     const sc_core::sc_time tRTP;
     const sc_core::sc_time tRL;
     const sc_core::sc_time tRPRE;
+    const sc_core::sc_time tRPST;
+    const sc_core::sc_time tRDDQS;
     const sc_core::sc_time tWL;
     const sc_core::sc_time tWPRE;
+    const sc_core::sc_time tWPST;
     const sc_core::sc_time tWR;
     const sc_core::sc_time tPPD;
     const sc_core::sc_time tRFC;
@@ -85,6 +88,9 @@ public:
     const sc_core::sc_time tZQLAT;
     const sc_core::sc_time tECSc;
     const sc_core::sc_time tECSint;
+    const sc_core::sc_time tPHYCA;
+    const sc_core::sc_time tPHYRead;
+    const sc_core::sc_time tPHYWrite;
 
     const uint64_t dimmsPerChannel;
     const uint64_t ranksPerDIMM;
@@ -114,6 +120,11 @@ public:
 
     [[nodiscard]] bool requiresMaskedWrite(const tlm::tlm_generic_payload& payload) const override;
     [[nodiscard]] sc_core::sc_time getDataBufferDelay(Command command) const;
+    [[nodiscard]] sc_core::sc_time getPhyCommandDelay() const { return tPHYCA; }
+    [[nodiscard]] sc_core::sc_time getPhyReadDelay() const { return tPHYRead; }
+    [[nodiscard]] sc_core::sc_time getPhyWriteDelay() const { return tPHYWrite; }
+    [[nodiscard]] TimeInterval
+    getHostDataStrobeInterval(Command command, sc_core::sc_time rcdLatency) const;
     [[nodiscard]] sc_core::sc_time getEcsOperationTime() const;
 
 private:
