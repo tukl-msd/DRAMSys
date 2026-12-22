@@ -4776,4 +4776,141 @@ TEST_F(DDR5SimulationTest, AnalogTrainingWaitsForPendingSelfRefreshExit)
     EXPECT_GT(readResponseBegin, lastTrainingBegin);
 }
 
+TEST_F(DDR5SimulationTest, AnalogTrainingDefersPeriodicRefresh)
+{
+    using sc_core::SC_US;
+    using sc_core::sc_time;
+
+    constexpr const char* databasePath = "ddr5-analog-training-refresh.tdb";
+    std::filesystem::remove(databasePath);
+
+    DRAMSys::Config::Configuration config = DRAMSys::Config::from_path("ddr5/config.json");
+    config.mcconfig.RefreshPolicy = DRAMSys::Config::RefreshPolicyType::AllBank;
+    config.mcconfig.PowerDownPolicy = DRAMSys::Config::PowerDownPolicyType::NoPowerDown;
+    config.mcconfig.RefreshManagement = false;
+    config.simconfig.DatabaseRecording = true;
+    config.simconfig.PowerAnalysis = false;
+    config.simulationid = "ddr5-analog-training-refresh";
+    auto& raw = std::get<DRAMUtils::MemSpec::MemSpecDDR5>(config.memspec.getVariant());
+    raw.memtimingspec.PHY_AnalogTraining = 1;
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+    EXPECT_TRUE(memSpec.usesAnalogTraining());
+
+    const sc_time requestTime(3, SC_US);
+    const sc_time limit(10, SC_US);
+    {
+        DRAMSys::DRAMSys dramsys("DDR5AnalogTrainingRefreshSimulation", config);
+        DRAMSys::PhysicalStorage storage(dramsys.memorySize());
+        dramsys.setBackingStore(storage.data());
+        DRAMSys::MemoryManager memoryManager(true);
+        Ddr5SequenceInitiator initiator("initiator", memoryManager);
+        initiator.iSocket.bind(dramsys.tSocket);
+
+        Ddr5InitiatorRequest read;
+        read.startTime = requestTime;
+        initiator.append(read);
+
+        sc_core::sc_start(limit);
+        EXPECT_TRUE(initiator.completed);
+        EXPECT_TRUE(initiator.allOk);
+        ASSERT_EQ(initiator.responseTimes.size(), 1U);
+        EXPECT_GT(initiator.responseTimes[0], requestTime);
+        EXPECT_LT(sc_core::sc_time_stamp(), limit);
+    }
+
+    sqlite3* db = nullptr;
+    ASSERT_EQ(sqlite3_open_v2(databasePath, &db, SQLITE_OPEN_READONLY, nullptr), SQLITE_OK);
+    struct StrobeRow
+    {
+        std::string name;
+        long long begin;
+        int rank;
+    };
+    std::vector<StrobeRow> rows;
+    {
+        sqlite3_stmt* statement = nullptr;
+        ASSERT_EQ(sqlite3_prepare_v2(
+                      db,
+                      "SELECT c.name, cs.begin, cs.rank FROM command_strobes cs "
+                      "JOIN commands c ON c.id = cs.command_id "
+                      "ORDER BY cs.begin, cs.id",
+                      -1,
+                      &statement,
+                      nullptr),
+                  SQLITE_OK);
+        while (statement != nullptr && sqlite3_step(statement) == SQLITE_ROW)
+        {
+            const auto* name = sqlite3_column_text(statement, 0);
+            rows.push_back({name != nullptr ? reinterpret_cast<const char*>(name) : "",
+                            sqlite3_column_int64(statement, 1),
+                            sqlite3_column_int(statement, 2)});
+        }
+        sqlite3_finalize(statement);
+    }
+    long long readResponseBegin = -1;
+    {
+        sqlite3_stmt* statement = nullptr;
+        const char* query =
+            "SELECT nt.timestamp FROM command_strobes cs "
+            "JOIN commands c ON c.id = cs.command_id "
+            "JOIN nb_transports nt ON nt.transaction_id = cs.transaction_id "
+            "JOIN phases p ON p.id = nt.phase_id "
+            "WHERE c.name = 'RD' AND p.name = 'BEGIN_RESP' "
+            "ORDER BY cs.begin LIMIT 1";
+        ASSERT_EQ(sqlite3_prepare_v2(db, query, -1, &statement, nullptr), SQLITE_OK);
+        if (statement != nullptr && sqlite3_step(statement) == SQLITE_ROW)
+            readResponseBegin = sqlite3_column_int64(statement, 0);
+        sqlite3_finalize(statement);
+    }
+    sqlite3_close(db);
+    std::filesystem::remove(databasePath);
+
+    auto isTraining = [](const std::string& name)
+    {
+        return name == "MPC" || name == "MRW" || name == "VREFCA" || name == "VREFCS";
+    };
+    std::vector<std::string> trainingNames;
+    long long firstTrainingBegin = -1;
+    long long lastTrainingBegin = -1;
+    long long firstRefreshBegin = -1;
+    long long firstActBegin = -1;
+    long long firstReadBegin = -1;
+    for (const StrobeRow& row : rows)
+    {
+        if (isTraining(row.name))
+        {
+            EXPECT_EQ(row.rank, 0) << "training command " << row.name;
+            trainingNames.push_back(row.name);
+            if (firstTrainingBegin < 0)
+                firstTrainingBegin = row.begin;
+            lastTrainingBegin = row.begin;
+        }
+        else if (row.name == "REFAB" && firstRefreshBegin < 0)
+            firstRefreshBegin = row.begin;
+        else if (row.name == "ACT" && firstActBegin < 0)
+            firstActBegin = row.begin;
+        else if (row.name == "RD" && firstReadBegin < 0)
+            firstReadBegin = row.begin;
+    }
+    const std::vector<std::string> expectedTraining = {
+        "MPC", "MPC", "MPC", "MPC", "MPC",
+        "VREFCA", "VREFCS", "MRW", "MPC", "MPC"};
+    EXPECT_EQ(trainingNames, expectedTraining);
+    ASSERT_GE(firstTrainingBegin, 0);
+
+    const long long refreshDue =
+        static_cast<long long>(memSpec.getRefreshIntervalAB().value());
+    EXPECT_LT(static_cast<long long>(requestTime.value()), refreshDue);
+    EXPECT_LT(firstTrainingBegin, refreshDue);
+    ASSERT_LT(refreshDue, lastTrainingBegin) << "refresh did not become due during training";
+    ASSERT_GE(firstRefreshBegin, 0) << "missing REFAB";
+    EXPECT_GT(firstRefreshBegin, lastTrainingBegin);
+    ASSERT_GE(firstActBegin, 0);
+    EXPECT_GT(firstActBegin, lastTrainingBegin);
+    ASSERT_GE(firstReadBegin, 0);
+    EXPECT_GT(firstReadBegin, lastTrainingBegin);
+    ASSERT_GE(readResponseBegin, 0);
+    EXPECT_GT(readResponseBegin, lastTrainingBegin);
+}
+
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
