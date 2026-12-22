@@ -697,6 +697,9 @@ TEST(DDR5MemSpec, Timing)
     const auto writeStrobe = memSpec.getIntervalOnDataStrobe(DRAMSys::Command::WR, payload);
     EXPECT_EQ(writeStrobe.start, memSpec.tWL);
     EXPECT_EQ(writeStrobe.end, memSpec.tWL + tBurst);
+    const auto mrrStrobe = memSpec.getIntervalOnDataStrobe(DRAMSys::Command::MRR, payload);
+    EXPECT_EQ(mrrStrobe.start, readStrobe.start);
+    EXPECT_EQ(mrrStrobe.end, readStrobe.end);
 }
 
 TEST(DDR5MemSpec, PhyTimingFields)
@@ -763,6 +766,10 @@ TEST(DDR5MemSpec, PhyTimingFields)
     EXPECT_EQ(writeInterval.end,
               tunedSpec.tPHYCA[0] + rcdLatency + tunedSpec.tWL +
                   tunedSpec.tDBWriteLatency - tunedSpec.tPHYWrite[0] + tBurst + tunedSpec.tWPST);
+    const auto mrrInterval =
+        tunedSpec.getHostDataStrobeInterval(DRAMSys::Command::MRR, 0);
+    EXPECT_EQ(mrrInterval.start, readInterval.start);
+    EXPECT_EQ(mrrInterval.end, readInterval.end);
 
     tlm::tlm_generic_payload payload;
     const auto readStrobe =
@@ -804,6 +811,10 @@ TEST(DDR5MemSpec, PhyHostIntervalIncludesRcdAndDataBufferDelay)
     EXPECT_EQ(readInterval.end,
               memSpec.tPHYCA[0] + rcdLatency + memSpec.tRL + memSpec.tRDDQS +
                   memSpec.tDBReadLatency + memSpec.tPHYRead[0] + tBurst + memSpec.tRPST);
+    const auto mrrInterval =
+        memSpec.getHostDataStrobeInterval(DRAMSys::Command::MRR, 0);
+    EXPECT_EQ(mrrInterval.start, readInterval.start);
+    EXPECT_EQ(mrrInterval.end, readInterval.end);
     const auto writeInterval =
         memSpec.getHostDataStrobeInterval(DRAMSys::Command::MWRA, 0);
     EXPECT_EQ(writeInterval.start,
@@ -865,6 +876,10 @@ TEST(DDR5MemSpec, PhyPerDimmTimingFields)
         EXPECT_EQ(readInterval.start, readStart - memSpec.tRPRE) << dimm;
         EXPECT_EQ(readInterval.end,
                   readStart + tBurst + memSpec.tRPST) << dimm;
+        const auto mrrInterval =
+            memSpec.getHostDataStrobeInterval(DRAMSys::Command::MRR, dimm);
+        EXPECT_EQ(mrrInterval.start, readInterval.start) << dimm;
+        EXPECT_EQ(mrrInterval.end, readInterval.end) << dimm;
         const auto writeInterval =
             memSpec.getHostDataStrobeInterval(DRAMSys::Command::WR, dimm);
         const sc_time writeLaunch = memSpec.tPHYCA[dimm] + memSpec.tRCDLatency[dimm] +
@@ -1357,6 +1372,50 @@ TEST(DDR5Checker, PerDimmPhyReadSkewChecksSameDirectionWindows)
     equalChecker.insert(DRAMSys::Command::RD, dimm0Rank0, 0);
     EXPECT_EQ(equalChecker.timeToSatisfyConstraints(DRAMSys::Command::RD, dimm1Rank0, 0),
               crossRankDelay);
+}
+
+TEST(DDR5Checker, MrrUsesHostReadWindow)
+{
+    auto variant = parseDDR5MemSpec();
+    ASSERT_TRUE(variant.has_value());
+    const auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(variant->getVariant());
+    auto tuned = raw;
+    tuned.memarchitecturespec.nbrOfRanks = 2;
+    tuned.memarchitecturespec.nbrOfDIMMRanks = 1;
+    tuned.memarchitecturespec.nbrOfDIMMsPerChannel = 2;
+    tuned.memarchitecturespec.nbrOfPhysicalRanks = 2;
+    tuned.memarchitecturespec.nbrOfLogicalRanks = 2;
+    tuned.memarchitecturespec.dimmType = "RDIMM";
+    tuned.memtimingspec.RCD_LatencyAdder = {0, 0};
+    tuned.memtimingspec.PHY_CA_Latency = 0;
+    tuned.memtimingspec.PHY_Read_Latency = 0;
+    tuned.memtimingspec.PHY_Write_Latency = 0;
+    tuned.memtimingspec.PHY_Read_Latency_PerDIMM = std::vector<uint64_t>{10, 0};
+    DRAMSys::MemSpecDDR5 memSpec(tuned);
+    const DRAMSys::McConfig mcConfig(defaultMcConfig(), memSpec.tCK);
+    const auto firstWindow =
+        memSpec.getHostDataStrobeInterval(DRAMSys::Command::MRR, 0);
+    const auto secondWindow =
+        memSpec.getHostDataStrobeInterval(DRAMSys::Command::RD, 1);
+    const sc_time expectedHost = firstWindow.end - secondWindow.start;
+    ASSERT_GT(expectedHost, SC_ZERO_TIME);
+
+    tlm::tlm_generic_payload dimm0Rank0;
+    setPayloadRankBank(dimm0Rank0, 0, 0);
+    tlm::tlm_generic_payload dimm1Rank0;
+    setPayloadRankBank(dimm1Rank0, 1, 0);
+    DRAMSys::CheckerDDR5 checker(memSpec, mcConfig);
+    checker.insert(DRAMSys::Command::MRR, dimm0Rank0, 0);
+    EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::MRR, dimm1Rank0, 0),
+              expectedHost);
+    EXPECT_EQ(checker.timeToSatisfyConstraints(DRAMSys::Command::RD, dimm1Rank0, 0),
+              expectedHost);
+
+    DRAMSys::CheckerDDR5 rdChecker(memSpec, mcConfig);
+    rdChecker.insert(DRAMSys::Command::RD, dimm0Rank0, 0);
+    EXPECT_EQ(rdChecker.timeToSatisfyConstraints(DRAMSys::Command::MRR, dimm1Rank0, 0),
+              expectedHost);
 }
 
 TEST(DDR5Checker, PerDimmPhyWriteSkewChecksSameDirectionWindows)
@@ -3694,6 +3753,12 @@ TEST_F(DDR5PhyTest, AppliesPerDimmTimingOnDirectPath)
     EXPECT_EQ(target.delayAtEntry, memSpec.tPHYCA[0]);
     EXPECT_EQ(delay, memSpec.tPHYCA[0]);
 
+    delay = SC_ZERO_TIME;
+    runPhyTransaction(
+        initiator, target, tlm::TLM_READ_COMMAND, DRAMSys::Command::MRR, 0, delay);
+    EXPECT_EQ(target.delayAtEntry, memSpec.tPHYCA[0]);
+    EXPECT_EQ(delay, memSpec.tPHYCA[0] + memSpec.tPHYRead[0]);
+
     tlm::tlm_generic_payload payload;
     setPayloadRankBank(payload, 1, 0);
     EXPECT_EQ(phy.getPhyCommandDelay(payload), memSpec.tPHYCA[1]);
@@ -3701,6 +3766,12 @@ TEST_F(DDR5PhyTest, AppliesPerDimmTimingOnDirectPath)
     EXPECT_EQ(phy.getPhyWriteDelay(payload), memSpec.tPHYWrite[1]);
     EXPECT_EQ(phy.getHostDataStrobeInterval(DRAMSys::Command::RD, payload).end,
               memSpec.getHostDataStrobeInterval(DRAMSys::Command::RD, 1).end);
+    const auto mrrHostInterval =
+        phy.getHostDataStrobeInterval(DRAMSys::Command::MRR, payload);
+    const auto expectedMrrHostInterval =
+        memSpec.getHostDataStrobeInterval(DRAMSys::Command::MRR, 1);
+    EXPECT_EQ(mrrHostInterval.start, expectedMrrHostInterval.start);
+    EXPECT_EQ(mrrHostInterval.end, expectedMrrHostInterval.end);
 
     tlm::tlm_generic_payload barePayload;
     barePayload.set_command(tlm::TLM_READ_COMMAND);

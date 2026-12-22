@@ -27,7 +27,8 @@ bool isWriteCommand(Command command)
 
 bool isReadCommand(Command command)
 {
-    return command == Command::RD || command == Command::RDA;
+    // MRR returns a read burst on the data bus, so it also occupies a host read window.
+    return command == Command::RD || command == Command::RDA || command == Command::MRR;
 }
 
 bool requiresRmwWrite(Command command, uint64_t bitWidth)

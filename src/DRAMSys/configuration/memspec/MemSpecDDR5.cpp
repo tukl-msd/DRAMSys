@@ -396,7 +396,7 @@ TimeInterval
 MemSpecDDR5::getIntervalOnDataStrobe(Command command,
                                      [[maybe_unused]] const tlm::tlm_generic_payload& payload) const
 {
-    if (command == Command::RD || command == Command::RDA)
+    if (command == Command::RD || command == Command::RDA || command == Command::MRR)
         return {tRL + tDBReadLatency, tRL + burstDuration + tDBReadLatency};
 
     if (command == Command::WR || command == Command::WRA || command == Command::MWR ||
@@ -411,7 +411,7 @@ TimeInterval MemSpecDDR5::getHostDataStrobeInterval(Command command,
                                                    std::size_t dimmRelative) const
 {
     const sc_time commandToDram = tPHYCA[dimmRelative] + tRCDLatency[dimmRelative];
-    if (command == Command::RD || command == Command::RDA)
+    if (command == Command::RD || command == Command::RDA || command == Command::MRR)
     {
         const sc_time dataStart = commandToDram + tRL + tRDDQS + tDBReadLatency +
                                   tPHYRead[dimmRelative];

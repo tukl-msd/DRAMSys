@@ -173,7 +173,8 @@ void Phy::b_transport(int id, tlm::tlm_generic_payload& trans, sc_core::sc_time&
     const auto* commandExt = trans.get_extension<CommandExtension>();
     const bool readCommand =
         commandExt != nullptr
-            ? (commandExt->command == Command::RD || commandExt->command == Command::RDA)
+            ? (commandExt->command == Command::RD || commandExt->command == Command::RDA ||
+               commandExt->command == Command::MRR)
             : trans.is_read();
 
     // The command delay applies to every transaction; read data also crosses the return path.
