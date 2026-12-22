@@ -3162,4 +3162,124 @@ TEST_F(DDR5SimulationTest, PhyWithLrdimmRcdAndTwoDimms)
     }
 }
 
+namespace
+{
+
+void checkSdrCrossDimmHostRate(const char* mode)
+{
+    using sc_core::SC_ZERO_TIME;
+    using sc_core::SC_US;
+    using sc_core::sc_time;
+    using Command = ListInitiator::TestTransactionData::Command;
+
+    const std::string simulationId =
+        std::string("ddr5-") + mode + "-host-rate";
+    const std::string databasePath = simulationId + ".tdb";
+    std::filesystem::remove(databasePath);
+
+    DRAMSys::Config::Configuration config =
+        DRAMSys::Config::from_path("ddr5/config-2rank.json");
+    auto& raw =
+        std::get<DRAMUtils::MemSpec::MemSpecDDR5>(config.memspec.getVariant());
+    raw.memarchitecturespec.dimmType = "RDIMM";
+    raw.memarchitecturespec.RCD_CAMode = mode;
+    raw.memarchitecturespec.nbrOfRanks = 2;
+    raw.memarchitecturespec.nbrOfDIMMRanks = 1;
+    raw.memarchitecturespec.nbrOfDIMMsPerChannel = 2;
+    raw.memarchitecturespec.nbrOfPhysicalRanks = 2;
+    raw.memarchitecturespec.nbrOfLogicalRanks = 2;
+    raw.memtimingspec.RCD_LatencyAdder = {0, 0};
+    raw.memtimingspec.PHY_CA_Latency = 0;
+    raw.memtimingspec.PHY_Read_Latency = 0;
+    raw.memtimingspec.PHY_Write_Latency = 0;
+    config.mcconfig.RefreshPolicy = DRAMSys::Config::RefreshPolicyType::NoRefresh;
+    config.mcconfig.PowerDownPolicy = DRAMSys::Config::PowerDownPolicyType::NoPowerDown;
+    config.mcconfig.RefreshManagement = false;
+    config.simconfig.DatabaseRecording = true;
+    config.simulationid = simulationId;
+    DRAMSys::MemSpecDDR5 memSpec(raw);
+    EXPECT_EQ(memSpec.getHostCommandLength(DRAMSys::Command::RD),
+              memSpec.tCK * 4.0)
+        << mode;
+    EXPECT_EQ(memSpec.getQcaCommandLength(DRAMSys::Command::RD),
+              memSpec.tCK * 5.0)
+        << mode;
+    {
+        const std::string moduleName = std::string("DDR5SdrHostRate") + mode;
+        DRAMSys::DRAMSys dramsys(moduleName.c_str(), config);
+        EXPECT_EQ(dramsys.memorySize(), 17179869184ULL);
+        DRAMSys::PhysicalStorage storage(dramsys.memorySize());
+        dramsys.setBackingStore(storage.data());
+        DRAMSys::MemoryManager memoryManager(true);
+        ListInitiator initiator("initiator", memoryManager);
+        initiator.iSocket.bind(dramsys.tSocket);
+
+        const std::vector<uint8_t> data(64, 0x5A);
+        constexpr uint64_t rank1Offset = 1ULL << 33;
+        initiator.appendTestTransaction(
+            {SC_ZERO_TIME, Command::Write, 0, data});
+        initiator.appendTestTransaction(
+            {SC_ZERO_TIME, Command::Write, rank1Offset, data});
+
+        const sc_time limit(1, SC_US);
+        sc_core::sc_start(limit);
+        EXPECT_LT(sc_core::sc_time_stamp(), limit) << mode;
+    }
+
+    sqlite3* db = nullptr;
+    ASSERT_EQ(sqlite3_open_v2(databasePath.c_str(),
+                              &db,
+                              SQLITE_OPEN_READONLY,
+                              nullptr),
+              SQLITE_OK);
+    struct CommandTiming
+    {
+        int rank;
+        long long begin;
+    };
+    auto readCommands = [&](const char* name)
+    {
+        const std::string query =
+            "SELECT cs.rank, cs.begin FROM command_strobes cs "
+            "JOIN commands c ON c.id = cs.command_id WHERE c.name = '" +
+            std::string(name) + "' ORDER BY cs.begin";
+        std::vector<CommandTiming> rows;
+        sqlite3_stmt* statement = nullptr;
+        EXPECT_EQ(sqlite3_prepare_v2(db, query.c_str(), -1, &statement, nullptr),
+                  SQLITE_OK);
+        while (statement != nullptr && sqlite3_step(statement) == SQLITE_ROW)
+        {
+            rows.push_back({sqlite3_column_int(statement, 0),
+                            sqlite3_column_int64(statement, 1)});
+        }
+        sqlite3_finalize(statement);
+        return rows;
+    };
+    const auto acts = readCommands("ACT");
+    sqlite3_close(db);
+    std::filesystem::remove(databasePath);
+
+    ASSERT_EQ(acts.size(), 2U) << mode;
+    std::vector<int> ranks{acts[0].rank, acts[1].rank};
+    std::sort(ranks.begin(), ranks.end());
+    EXPECT_EQ(ranks, (std::vector<int>{0, 1})) << mode;
+    const long long hostRate =
+        static_cast<long long>((memSpec.tCK * 4.0).value());
+    EXPECT_EQ(acts[1].begin - acts[0].begin, hostRate)
+        << mode << " rank0=" << acts[0].rank << "@" << acts[0].begin
+        << " rank1=" << acts[1].rank << "@" << acts[1].begin;
+}
+
+} // namespace
+
+TEST_F(DDR5SimulationTest, Sdr1CrossDimmCommandsUseHostBusRate)
+{
+    checkSdrCrossDimmHostRate("SDR1");
+}
+
+TEST_F(DDR5SimulationTest, Sdr2CrossDimmCommandsUseHostBusRate)
+{
+    checkSdrCrossDimmHostRate("SDR2");
+}
+
 // NOLINTEND(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)

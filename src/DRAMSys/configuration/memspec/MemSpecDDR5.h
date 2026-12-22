@@ -123,8 +123,8 @@ public:
     [[nodiscard]] sc_core::sc_time getPhyCommandDelay() const { return tPHYCA; }
     [[nodiscard]] sc_core::sc_time getPhyReadDelay() const { return tPHYRead; }
     [[nodiscard]] sc_core::sc_time getPhyWriteDelay() const { return tPHYWrite; }
-    [[nodiscard]] sc_core::sc_time getHostCommandLength(Command command) const;
-    [[nodiscard]] double getHostCommandLengthInCycles(Command command) const;
+    [[nodiscard]] sc_core::sc_time getHostCommandLength(Command command) const override;
+    [[nodiscard]] double getHostCommandLengthInCycles(Command command) const override;
     [[nodiscard]] sc_core::sc_time getQcaCommandLength(Command command) const;
     [[nodiscard]] double getQcaCommandLengthInCycles(Command command) const;
     [[nodiscard]] sc_core::sc_time getQcaCommandSetupTime() const;

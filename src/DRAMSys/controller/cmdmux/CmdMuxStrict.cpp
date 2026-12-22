@@ -58,7 +58,7 @@ std::optional<ReadyCommand> CmdMuxStrict::selectCommand(const ReadyCommands& rea
         if (it->command.isCasCommand() && newPayloadID != nextPayloadID)
             continue;
 
-        newTimestamp = it->readyTime + memSpec.getCommandLength(it->command);
+        newTimestamp = it->readyTime + memSpec.getHostCommandLength(it->command);
         newPayloadID = ControllerExtension::getChannelPayloadID(*it->trans);
 
         if (newTimestamp < lastTimestamp)
@@ -113,7 +113,7 @@ CmdMuxStrictRasCas::selectCommand(const ReadyCommands& readyCommands) const
 
     for (auto it = readyRasCommands.cbegin(); it != readyRasCommands.cend(); it++)
     {
-        newTimestamp = it->readyTime + memSpec.getCommandLength(it->command);
+        newTimestamp = it->readyTime + memSpec.getHostCommandLength(it->command);
         newPayloadID = ControllerExtension::getChannelPayloadID(*it->trans);
 
         if (newTimestamp < lastTimestamp)
