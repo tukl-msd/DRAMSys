@@ -437,7 +437,7 @@ void Controller::controllerMethod()
                 const std::size_t dimmRelative =
                     static_cast<std::size_t>(rank) / ddr5Spec->ranksPerDIMM;
                 ddr5RcdDelay = ddr5Spec->tRCDLatency[dimmRelative];
-                commandDelay = ddr5Spec->tPHYCA + ddr5RcdDelay;
+                commandDelay = ddr5Spec->tPHYCA[dimmRelative] + ddr5RcdDelay;
             }
 #endif
             if (command.isCasCommand())
@@ -461,11 +461,13 @@ void Controller::controllerMethod()
 #ifdef DDR5_SIM
                 if (ddr5Spec != nullptr)
                 {
+                    const std::size_t dimmRelative =
+                        static_cast<std::size_t>(rank) / ddr5Spec->ranksPerDIMM;
                     const TimeInterval hostInterval =
-                        ddr5Spec->getHostDataStrobeInterval(command, ddr5RcdDelay);
+                        ddr5Spec->getHostDataStrobeInterval(command, dimmRelative);
                     responseDelay = hostInterval.end + config.thinkDelayBw;
                     if (!trans->is_read())
-                        responseDelay += ddr5Spec->tPHYWrite;
+                        responseDelay += ddr5Spec->tPHYWrite[dimmRelative];
                 }
 #endif
                 respQueue->insertPayload(trans, sc_time_stamp() + responseDelay);

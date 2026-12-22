@@ -123,9 +123,9 @@ CheckerDDR5::CheckerDDR5(const MemSpecDDR5& memSpec, const McConfig& config) :
             "PHY_CA_Latency, PHY_Read_Latency, and PHY_Write_Latency.");
     for (std::size_t dimm = 0; dimm < memSpec.dimmsPerChannel; ++dimm)
     {
-        const sc_time latestWriteDelay = memSpec.tPHYCA + memSpec.tRCDLatency[dimm] +
+        const sc_time latestWriteDelay = memSpec.tPHYCA[dimm] + memSpec.tRCDLatency[dimm] +
                                          memSpec.tWL + memSpec.tDBWriteLatency;
-        if (memSpec.tPHYWrite > latestWriteDelay)
+        if (memSpec.tPHYWrite[dimm] > latestWriteDelay)
             SC_REPORT_FATAL(
                 "CheckerDDR5",
                 "PHY_Write_Latency requires write data to launch before the write command.");
@@ -164,7 +164,8 @@ CheckerDDR5::CheckerDDR5(const MemSpecDDR5& memSpec, const McConfig& config) :
         {
             const std::size_t dimmRelative = rankRelative / memSpec.ranksPerDIMM;
             ecsDeadlines[Rank(channel * memSpec.ranksPerChannel + rankRelative)] =
-                memSpec.tPHYCA + memSpec.tRCDLatency[dimmRelative] + memSpec.tECSint;
+                memSpec.tPHYCA[dimmRelative] + memSpec.tRCDLatency[dimmRelative] +
+                memSpec.tECSint;
         }
     }
     bankActive.assign(memSpec.numberOfChannels * memSpec.banksPerChannel, false);
@@ -190,8 +191,7 @@ CheckerDDR5::CheckerDDR5(const MemSpecDDR5& memSpec, const McConfig& config) :
     nextCommandOnBus = std::vector<sc_time>(memSpec.numberOfChannels, SC_ZERO_TIME);
     nextQcaCommandOnBus = std::vector<sc_time>(
         memSpec.numberOfChannels * memSpec.dimmsPerChannel, SC_ZERO_TIME);
-    hostReadWindows = std::vector<std::vector<HostDataWindow>>(memSpec.numberOfChannels);
-    hostWriteWindows = std::vector<std::vector<HostDataWindow>>(memSpec.numberOfChannels);
+    hostDataWindows = std::vector<std::vector<HostDataWindow>>(memSpec.numberOfChannels);
 }
 
 sc_time CheckerDDR5::getDataBufferDelay(Command command) const
@@ -199,19 +199,19 @@ sc_time CheckerDDR5::getDataBufferDelay(Command command) const
     return memSpec.getDataBufferDelay(command);
 }
 
-sc_time CheckerDDR5::getPhyCommandDelay() const
+sc_time CheckerDDR5::getPhyCommandDelay(std::size_t dimmRelative) const
 {
-    return memSpec.getPhyCommandDelay();
+    return memSpec.getPhyCommandDelay(dimmRelative);
 }
 
-sc_time CheckerDDR5::getPhyReadDelay() const
+sc_time CheckerDDR5::getPhyReadDelay(std::size_t dimmRelative) const
 {
-    return memSpec.getPhyReadDelay();
+    return memSpec.getPhyReadDelay(dimmRelative);
 }
 
-sc_time CheckerDDR5::getPhyWriteDelay() const
+sc_time CheckerDDR5::getPhyWriteDelay(std::size_t dimmRelative) const
 {
-    return memSpec.getPhyWriteDelay();
+    return memSpec.getPhyWriteDelay(dimmRelative);
 }
 
 sc_time CheckerDDR5::getHostCommandLength(Command command) const
@@ -235,9 +235,9 @@ sc_time CheckerDDR5::getQcaCommandHoldTime() const
 }
 
 TimeInterval CheckerDDR5::getQcaCommandInterval(Command command,
-                                                sc_time rcdLatency) const
+                                                std::size_t dimmRelative) const
 {
-    return memSpec.getQcaCommandInterval(command, rcdLatency);
+    return memSpec.getQcaCommandInterval(command, dimmRelative);
 }
 
 void CheckerDDR5::validateEcsInterval(Command command,
@@ -258,7 +258,7 @@ sc_time CheckerDDR5::applyModuleDieLimits(Command command,
                                           std::size_t dimmRelative,
                                           int controllerID,
                                           sc_time earliestHost,
-                                          sc_time rcdDelay) const
+                                          sc_time commandDelay) const
 {
     const bool refresh = command == Command::REFAB;
     const bool write = isWriteCommand(command);
@@ -353,7 +353,7 @@ sc_time CheckerDDR5::applyModuleDieLimits(Command command,
     const std::size_t maxIterations = moduleActivities.size() + 2;
     for (std::size_t iteration = 0; iteration < maxIterations; ++iteration)
     {
-        const sc_time start = candidateHost + memSpec.tPHYCA + rcdDelay + activityStart;
+        const sc_time start = candidateHost + commandDelay + activityStart;
         const sc_time end = start + activityDuration;
         const bool channelConflict = hasConflict(channelLimit, true, false, start, end);
         const bool dimmConflict = hasConflict(dimmLimit, false, true, start, end);
@@ -379,28 +379,35 @@ sc_time CheckerDDR5::applyHostDataBusConstraints(Command command,
     const bool read = isReadCommand(command);
     if (!read && !isWriteCommand(command))
         return candidateHost;
-    // Keep the existing timing when no PHY data delay is configured.
-    if (memSpec.tPHYRead == SC_ZERO_TIME && memSpec.tPHYWrite == SC_ZERO_TIME)
+    bool hasDataDelay = false;
+    for (std::size_t dimm = 0; dimm < memSpec.dimmsPerChannel; ++dimm)
+    {
+        if (memSpec.tPHYRead[dimm] != SC_ZERO_TIME ||
+            memSpec.tPHYWrite[dimm] != SC_ZERO_TIME)
+        {
+            hasDataDelay = true;
+            break;
+        }
+    }
+    if (!hasDataDelay)
         return candidateHost;
 
-    const sc_time rcdDelay = memSpec.tRCDLatency[dimmRelative];
-    const TimeInterval relative = memSpec.getHostDataStrobeInterval(command, rcdDelay);
+    const TimeInterval relative = memSpec.getHostDataStrobeInterval(command, dimmRelative);
     const std::size_t channel = static_cast<std::size_t>(controllerID);
-    const auto& oppositeWindows = read ? hostWriteWindows[channel] : hostReadWindows[channel];
+    const auto& windows = hostDataWindows[channel];
 
     sc_time earliestHost = candidateHost;
-    const std::size_t maxIterations = oppositeWindows.size() + 1;
+    const std::size_t maxIterations = windows.size() + 1;
     for (std::size_t iteration = 0; iteration < maxIterations; ++iteration)
     {
         const sc_time windowStart = earliestHost + relative.start;
         const sc_time windowEnd = earliestHost + relative.end;
         sc_time nextHost = earliestHost;
-        for (const HostDataWindow& window : oppositeWindows)
+        for (const HostDataWindow& window : windows)
         {
             if (window.end <= windowStart || window.start >= windowEnd)
                 continue;
-            if (window.end > windowStart)
-                nextHost = std::max(nextHost, earliestHost + (window.end - windowStart));
+            nextHost = std::max(nextHost, earliestHost + (window.end - windowStart));
         }
         if (nextHost == earliestHost)
             break;
@@ -411,20 +418,15 @@ sc_time CheckerDDR5::applyHostDataBusConstraints(Command command,
 
 void CheckerDDR5::pruneHostDataWindows(const sc_time& currentTime)
 {
-    auto prune = [&](std::vector<std::vector<HostDataWindow>>& windows)
+    for (auto& channelWindows : hostDataWindows)
     {
-        for (auto& channelWindows : windows)
-        {
-            channelWindows.erase(
-                std::remove_if(channelWindows.begin(),
-                               channelWindows.end(),
-                               [&](const HostDataWindow& window)
-                               { return window.end <= currentTime; }),
-                channelWindows.end());
-        }
-    };
-    prune(hostReadWindows);
-    prune(hostWriteWindows);
+        channelWindows.erase(
+            std::remove_if(channelWindows.begin(),
+                           channelWindows.end(),
+                           [&](const HostDataWindow& window)
+                           { return window.end <= currentTime; }),
+            channelWindows.end());
+    }
 }
 
 sc_time CheckerDDR5::timeToSatisfyConstraints(Command command,
@@ -449,7 +451,7 @@ sc_time CheckerDDR5::timeToSatisfyConstraints(Command command,
     const std::size_t dimmBusIndex =
         static_cast<std::size_t>(controllerID) * memSpec.dimmsPerChannel + dimmRelative;
     const sc_time rcdDelay = memSpec.tRCDLatency[dimmRelative];
-    const sc_time commandDelay = memSpec.tPHYCA + rcdDelay;
+    const sc_time commandDelay = memSpec.tPHYCA[dimmRelative] + rcdDelay;
     validateEcsInterval(command, rank, sc_time_stamp() + commandDelay);
 
     sc_time earliestDramConstraint = SC_ZERO_TIME;
@@ -503,15 +505,14 @@ sc_time CheckerDDR5::timeToSatisfyConstraints(Command command,
 
     const std::size_t channel = static_cast<std::size_t>(controllerID);
     const std::size_t maxIterations = moduleActivities.size() +
-                                      hostReadWindows[channel].size() +
-                                      hostWriteWindows[channel].size() + 4;
+                                      hostDataWindows[channel].size() + 4;
     sc_time earliestHost = earliestTimeToStart;
     for (std::size_t iteration = 0; iteration < maxIterations; ++iteration)
     {
         const sc_time withHostBus =
             applyHostDataBusConstraints(command, dimmRelative, controllerID, earliestHost);
         const sc_time withModuleLimits =
-            applyModuleDieLimits(command, dimmRelative, controllerID, withHostBus, rcdDelay);
+            applyModuleDieLimits(command, dimmRelative, controllerID, withHostBus, commandDelay);
         if (withModuleLimits == earliestHost)
             break;
         earliestHost = withModuleLimits;
@@ -565,7 +566,8 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
                           " command is " + command.toString());
 
     const sc_time hostTime = sc_time_stamp();
-    const sc_time currentTime = hostTime + memSpec.tPHYCA + memSpec.tRCDLatency[dimmRelative];
+    const sc_time currentTime =
+        hostTime + memSpec.tPHYCA[dimmRelative] + memSpec.tRCDLatency[dimmRelative];
     validateEcsInterval(command, rankAbsolute, currentTime);
     if (isEcsTrigger(command))
         ecsDeadlines[rankAbsolute] = currentTime + memSpec.tECSint;
@@ -1074,10 +1076,8 @@ void CheckerDDR5::insert(Command command, const tlm_generic_payload& payload, in
     if (isReadCommand(command) || isWriteCommand(command))
     {
         const TimeInterval relative =
-            memSpec.getHostDataStrobeInterval(command, memSpec.tRCDLatency[dimmRelative]);
-        auto& windows = isReadCommand(command)
-                            ? hostReadWindows[static_cast<std::size_t>(controllerID)]
-                            : hostWriteWindows[static_cast<std::size_t>(controllerID)];
+            memSpec.getHostDataStrobeInterval(command, dimmRelative);
+        auto& windows = hostDataWindows[static_cast<std::size_t>(controllerID)];
         windows.push_back({hostTime + relative.start, hostTime + relative.end});
     }
 }

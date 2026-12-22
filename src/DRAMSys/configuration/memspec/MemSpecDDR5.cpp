@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <iostream>
+#include <optional>
 
 using namespace sc_core;
 using namespace tlm;
@@ -50,6 +51,32 @@ std::vector<sc_time> parseRcdLatencies(const std::vector<uint64_t>& adders,
     {
         const uint64_t adder = (i < adders.size()) ? adders[i] : 0;
         result.push_back(tCK * static_cast<double>(adder));
+    }
+    return result;
+}
+
+std::vector<sc_time> parsePhyDelays(
+    const std::optional<std::vector<uint64_t>>& perDimmDelays,
+    uint64_t channelDelay,
+    uint64_t dimmsPerChannel,
+    sc_time tCK,
+    const char* fieldName)
+{
+    std::vector<sc_time> result;
+    result.reserve(static_cast<std::size_t>(dimmsPerChannel));
+    if (perDimmDelays.has_value())
+    {
+        if (perDimmDelays->size() != dimmsPerChannel)
+            SC_REPORT_FATAL(
+                "MemSpecDDR5",
+                (std::string(fieldName) + " must have one entry per DIMM.").c_str());
+        for (const uint64_t delay : *perDimmDelays)
+            result.push_back(tCK * static_cast<double>(delay));
+    }
+    else
+    {
+        const sc_time delay = tCK * static_cast<double>(channelDelay);
+        result.assign(static_cast<std::size_t>(dimmsPerChannel), delay);
     }
     return result;
 }
@@ -146,9 +173,21 @@ MemSpecDDR5::MemSpecDDR5(const DRAMUtils::MemSpec::MemSpecDDR5& memSpec) :
     tZQLAT(tCK * memSpec.memtimingspec.ZQLAT),
     tECSc(tCK * static_cast<double>(memSpec.memtimingspec.ECSc)),
     tECSint(tCK * static_cast<double>(memSpec.memtimingspec.ECSint)),
-    tPHYCA(tCK * static_cast<double>(memSpec.memtimingspec.PHY_CA_Latency)),
-    tPHYRead(tCK * static_cast<double>(memSpec.memtimingspec.PHY_Read_Latency)),
-    tPHYWrite(tCK * static_cast<double>(memSpec.memtimingspec.PHY_Write_Latency)),
+    tPHYCA(parsePhyDelays(memSpec.memtimingspec.PHY_CA_Latency_PerDIMM,
+                          memSpec.memtimingspec.PHY_CA_Latency,
+                          memSpec.memarchitecturespec.nbrOfDIMMsPerChannel,
+                          tCK,
+                          "PHY_CA_Latency_PerDIMM")),
+    tPHYRead(parsePhyDelays(memSpec.memtimingspec.PHY_Read_Latency_PerDIMM,
+                            memSpec.memtimingspec.PHY_Read_Latency,
+                            memSpec.memarchitecturespec.nbrOfDIMMsPerChannel,
+                            tCK,
+                            "PHY_Read_Latency_PerDIMM")),
+    tPHYWrite(parsePhyDelays(memSpec.memtimingspec.PHY_Write_Latency_PerDIMM,
+                             memSpec.memtimingspec.PHY_Write_Latency,
+                             memSpec.memarchitecturespec.nbrOfDIMMsPerChannel,
+                             tCK,
+                             "PHY_Write_Latency_PerDIMM")),
     dimmsPerChannel(memSpec.memarchitecturespec.nbrOfDIMMsPerChannel),
     ranksPerDIMM(memSpec.memarchitecturespec.nbrOfDIMMRanks),
     dimmType(parseDimmType(memSpec.memarchitecturespec.dimmType)),
@@ -369,13 +408,13 @@ MemSpecDDR5::getIntervalOnDataStrobe(Command command,
 }
 
 TimeInterval MemSpecDDR5::getHostDataStrobeInterval(Command command,
-                                                   sc_time rcdLatency) const
+                                                   std::size_t dimmRelative) const
 {
-    const sc_time commandToDram = tPHYCA + rcdLatency;
+    const sc_time commandToDram = tPHYCA[dimmRelative] + tRCDLatency[dimmRelative];
     if (command == Command::RD || command == Command::RDA)
     {
-        const sc_time dataStart =
-            commandToDram + tRL + tRDDQS + tDBReadLatency + tPHYRead;
+        const sc_time dataStart = commandToDram + tRL + tRDDQS + tDBReadLatency +
+                                  tPHYRead[dimmRelative];
         const sc_time windowStart =
             (dataStart > tRPRE) ? dataStart - tRPRE : SC_ZERO_TIME;
         return {windowStart, dataStart + burstDuration + tRPST};
@@ -384,14 +423,14 @@ TimeInterval MemSpecDDR5::getHostDataStrobeInterval(Command command,
         command == Command::MWRA)
     {
         const sc_time dataArrival = commandToDram + tWL + tDBWriteLatency;
-        if (tPHYWrite > dataArrival)
+        if (tPHYWrite[dimmRelative] > dataArrival)
         {
             SC_REPORT_FATAL(
                 "MemSpecDDR5",
                 "PHY_Write_Latency requires write data to launch before the write command.");
             return {};
         }
-        const sc_time dataLaunch = dataArrival - tPHYWrite;
+        const sc_time dataLaunch = dataArrival - tPHYWrite[dimmRelative];
         const sc_time windowStart =
             (dataLaunch > tWPRE) ? dataLaunch - tWPRE : SC_ZERO_TIME;
         return {windowStart, dataLaunch + burstDuration + tWPST};
@@ -444,9 +483,9 @@ sc_time MemSpecDDR5::getQcaCommandHoldTime() const
 }
 
 TimeInterval MemSpecDDR5::getQcaCommandInterval(Command command,
-                                                sc_time rcdLatency) const
+                                                std::size_t dimmRelative) const
 {
-    const sc_time commandTime = tPHYCA + rcdLatency;
+    const sc_time commandTime = tPHYCA[dimmRelative] + tRCDLatency[dimmRelative];
     const sc_time setup = getQcaCommandSetupTime();
     // Clamp the setup lead at zero delay without shrinking the QCA window.
     const sc_time start =

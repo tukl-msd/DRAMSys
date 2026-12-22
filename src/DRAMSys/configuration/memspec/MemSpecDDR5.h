@@ -7,6 +7,7 @@
 
 #include <DRAMUtils/memspec/standards/MemSpecDDR5.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <systemc>
@@ -88,9 +89,9 @@ public:
     const sc_core::sc_time tZQLAT;
     const sc_core::sc_time tECSc;
     const sc_core::sc_time tECSint;
-    const sc_core::sc_time tPHYCA;
-    const sc_core::sc_time tPHYRead;
-    const sc_core::sc_time tPHYWrite;
+    const std::vector<sc_core::sc_time> tPHYCA;
+    const std::vector<sc_core::sc_time> tPHYRead;
+    const std::vector<sc_core::sc_time> tPHYWrite;
 
     const uint64_t dimmsPerChannel;
     const uint64_t ranksPerDIMM;
@@ -120,9 +121,18 @@ public:
 
     [[nodiscard]] bool requiresMaskedWrite(const tlm::tlm_generic_payload& payload) const override;
     [[nodiscard]] sc_core::sc_time getDataBufferDelay(Command command) const;
-    [[nodiscard]] sc_core::sc_time getPhyCommandDelay() const { return tPHYCA; }
-    [[nodiscard]] sc_core::sc_time getPhyReadDelay() const { return tPHYRead; }
-    [[nodiscard]] sc_core::sc_time getPhyWriteDelay() const { return tPHYWrite; }
+    [[nodiscard]] sc_core::sc_time getPhyCommandDelay(std::size_t dimmRelative) const
+    {
+        return tPHYCA[dimmRelative];
+    }
+    [[nodiscard]] sc_core::sc_time getPhyReadDelay(std::size_t dimmRelative) const
+    {
+        return tPHYRead[dimmRelative];
+    }
+    [[nodiscard]] sc_core::sc_time getPhyWriteDelay(std::size_t dimmRelative) const
+    {
+        return tPHYWrite[dimmRelative];
+    }
     [[nodiscard]] sc_core::sc_time getHostCommandLength(Command command) const override;
     [[nodiscard]] double getHostCommandLengthInCycles(Command command) const override;
     [[nodiscard]] sc_core::sc_time getQcaCommandLength(Command command) const;
@@ -132,9 +142,9 @@ public:
     [[nodiscard]] sc_core::sc_time getQcaCommandHoldTime() const;
     [[nodiscard]] double getQcaCommandHoldInCycles() const;
     [[nodiscard]] TimeInterval getQcaCommandInterval(Command command,
-                                                    sc_core::sc_time rcdLatency) const;
+                                                    std::size_t dimmRelative) const;
     [[nodiscard]] TimeInterval
-    getHostDataStrobeInterval(Command command, sc_core::sc_time rcdLatency) const;
+    getHostDataStrobeInterval(Command command, std::size_t dimmRelative) const;
     [[nodiscard]] sc_core::sc_time getEcsOperationTime() const;
 
 private:

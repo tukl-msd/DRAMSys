@@ -23,15 +23,15 @@ public:
     [[nodiscard]] sc_core::sc_time timeToSatisfyConstraints(Command command, const tlm::tlm_generic_payload& payload, int controllerID) const override;
     void insert(Command command, const tlm::tlm_generic_payload& payload, int controllerID) override;
     [[nodiscard]] sc_core::sc_time getDataBufferDelay(Command command) const;
-    [[nodiscard]] sc_core::sc_time getPhyCommandDelay() const;
-    [[nodiscard]] sc_core::sc_time getPhyReadDelay() const;
-    [[nodiscard]] sc_core::sc_time getPhyWriteDelay() const;
+    [[nodiscard]] sc_core::sc_time getPhyCommandDelay(std::size_t dimmRelative) const;
+    [[nodiscard]] sc_core::sc_time getPhyReadDelay(std::size_t dimmRelative) const;
+    [[nodiscard]] sc_core::sc_time getPhyWriteDelay(std::size_t dimmRelative) const;
     [[nodiscard]] sc_core::sc_time getHostCommandLength(Command command) const;
     [[nodiscard]] sc_core::sc_time getQcaCommandLength(Command command) const;
     [[nodiscard]] sc_core::sc_time getQcaCommandSetupTime() const;
     [[nodiscard]] sc_core::sc_time getQcaCommandHoldTime() const;
     [[nodiscard]] TimeInterval getQcaCommandInterval(Command command,
-                                                    sc_core::sc_time rcdLatency) const;
+                                                    std::size_t dimmRelative) const;
 
 private:
     static constexpr std::size_t kMpcTargetCount = 3;
@@ -90,8 +90,7 @@ private:
         sc_core::sc_time start;
         sc_core::sc_time end;
     };
-    std::vector<std::vector<HostDataWindow>> hostReadWindows;
-    std::vector<std::vector<HostDataWindow>> hostWriteWindows;
+    std::vector<std::vector<HostDataWindow>> hostDataWindows;
 
     void validateEcsInterval(Command command,
                              Rank rank,
@@ -108,7 +107,7 @@ private:
                          std::size_t dimmRelative,
                          int controllerID,
                          sc_core::sc_time earliestHost,
-                         sc_core::sc_time rcdDelay) const;
+                         sc_core::sc_time commandDelay) const;
 };
 
 } // namespace DRAMSys

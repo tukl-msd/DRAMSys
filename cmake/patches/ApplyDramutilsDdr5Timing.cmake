@@ -257,4 +257,21 @@ if(phy_field_pos EQUAL -1)
     message(FATAL_ERROR "Failed to add PHY timing fields to ${header}")
 endif()
 
+string(FIND "${content}" "PHY_CA_Latency_PerDIMM;" has_per_dimm_phy_fields)
+if(has_per_dimm_phy_fields EQUAL -1)
+    string(REPLACE
+        "    uint64_t PHY_Write_Latency;\n};"
+        "    uint64_t PHY_Write_Latency;\n    std::optional<std::vector<uint64_t>> PHY_CA_Latency_PerDIMM;\n    std::optional<std::vector<uint64_t>> PHY_Read_Latency_PerDIMM;\n    std::optional<std::vector<uint64_t>> PHY_Write_Latency_PerDIMM;\n};"
+        content "${content}")
+    string(REPLACE
+        "                            PHY_Write_Latency))"
+        "                            PHY_Write_Latency,\n                            PHY_CA_Latency_PerDIMM,\n                            PHY_Read_Latency_PerDIMM,\n                            PHY_Write_Latency_PerDIMM))"
+        content "${content}")
+endif()
+
+string(FIND "${content}" "PHY_CA_Latency_PerDIMM;" per_dimm_phy_field_pos)
+if(per_dimm_phy_field_pos EQUAL -1)
+    message(FATAL_ERROR "Failed to add per-DIMM PHY timing fields to ${header}")
+endif()
+
 file(WRITE "${header}" "${content}")
