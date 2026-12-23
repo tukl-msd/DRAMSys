@@ -54,6 +54,16 @@ double MemSpec::getCommandLengthInCycles(Command command) const
     return commandLengthInCycles[command];
 }
 
+sc_time MemSpec::getHostCommandLength(Command command) const
+{
+    return getCommandLength(command);
+}
+
+double MemSpec::getHostCommandLengthInCycles(Command command) const
+{
+    return getCommandLengthInCycles(command);
+}
+
 uint64_t MemSpec::getSimMemSizeInBytes() const
 {
     return memorySizeBytes;

@@ -70,6 +70,7 @@ CheckerSTTMRAM::CheckerSTTMRAM(const MemSpecSTTMRAM& memSpec) : memSpec(memSpec)
 
 sc_time CheckerSTTMRAM::timeToSatisfyConstraints(Command command, const tlm_generic_payload& payload, int controllerID) const
 {
+    rejectDDR5ModeCommand("CheckerSTTMRAM", command);
     Rank rank = Rank(controllerID * memSpec.ranksPerChannel + static_cast<std::size_t>(ControllerExtension::getRank(payload)));
     Bank bank = Bank(controllerID * memSpec.banksPerChannel + static_cast<std::size_t>(ControllerExtension::getBank(payload)));
 
@@ -423,6 +424,7 @@ sc_time CheckerSTTMRAM::timeToSatisfyConstraints(Command command, const tlm_gene
 
 void CheckerSTTMRAM::insert(Command command, const tlm_generic_payload& payload, int controllerID)
 {
+    rejectDDR5ModeCommand("CheckerSTTMRAM", command);
     Rank rank = Rank(controllerID * memSpec.ranksPerChannel + static_cast<std::size_t>(ControllerExtension::getRank(payload)));
     Bank bank = Bank(controllerID * memSpec.banksPerChannel + static_cast<std::size_t>(ControllerExtension::getBank(payload)));
 

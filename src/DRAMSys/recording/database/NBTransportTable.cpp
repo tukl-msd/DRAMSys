@@ -64,6 +64,11 @@ NBTransportTable::NBTransportTable(Database& database) : database(database)
     sqlite3_prepare_v2(database.getDb(), INSERT_PHASE_STRING, -1, &insertPhaseStatement, nullptr);
 }
 
+NBTransportTable::~NBTransportTable()
+{
+    sqlite3_finalize(insertPhaseStatement);
+}
+
 void NBTransportTable::record(TlmATRecord const& record)
 {
     sqlite3_bind_int64(insertPhaseStatement, 1, static_cast<int64_t>(record.time.value()));

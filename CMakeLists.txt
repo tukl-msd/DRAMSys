@@ -134,9 +134,15 @@ endif()
 if (DRAMSYS_INSTALL)
     set(DRAMUTILS_INSTALL ON)
 endif()
+# DDR5 self-refresh entry and exit need tCSL and tDLLK from the memory spec.
+set(DRAMUTILS_DDR5_TIMING_PATCH
+    "${CMAKE_CURRENT_LIST_DIR}/cmake/patches/ApplyDramutilsDdr5Timing.cmake")
 FetchContent_Declare(
     DRAMUtils
     URL "https://github.com/tukl-msd/DRAMUtils/archive/refs/tags/v1.16.0.tar.gz"
+    PATCH_COMMAND ${CMAKE_COMMAND}
+        -DDRAMUTILS_SOURCE_DIR=<SOURCE_DIR>
+        -P "${DRAMUTILS_DDR5_TIMING_PATCH}"
     OVERRIDE_FIND_PACKAGE
 )
 FetchContent_MakeAvailable(DRAMUtils)
@@ -145,9 +151,11 @@ if (DRAMSYS_USE_FETCH_CONTENT_DRAMPOWER)
     if (DRAMSYS_INSTALL)
         set(DRAMPOWER_INSTALL ON)
     endif()
+    # Pinned to v6.3.1 plus the DDR5 SREFEX command-bus pattern; return to the
+    # upstream tag after a DRAMPower release includes it.
     FetchContent_Declare(
         DRAMPower
-        URL "https://github.com/tukl-msd/DRAMPower/archive/refs/tags/v6.3.1.tar.gz"
+        URL "https://github.com/kubeworkz/DRAMPower/archive/f96b253b831cb11c63340cfb7a8a10fc62b121b3.tar.gz"
         OVERRIDE_FIND_PACKAGE
     )
     FetchContent_MakeAvailable(DRAMPower)

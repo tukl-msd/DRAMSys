@@ -74,6 +74,7 @@ CheckerGDDR5X::CheckerGDDR5X(const MemSpecGDDR5X& memSpec) : memSpec(memSpec)
 
 sc_time CheckerGDDR5X::timeToSatisfyConstraints(Command command, const tlm_generic_payload& payload, int controllerID) const
 {
+    rejectDDR5ModeCommand("CheckerGDDR5X", command);
     Rank rank = Rank(controllerID * memSpec.ranksPerChannel + static_cast<std::size_t>(ControllerExtension::getRank(payload)));
     BankGroup bankGroup = BankGroup(controllerID * memSpec.bankGroupsPerChannel + static_cast<std::size_t>(ControllerExtension::getBankGroup(payload)));
     Bank bank = Bank(controllerID * memSpec.banksPerChannel + static_cast<std::size_t>(ControllerExtension::getBank(payload)));
@@ -591,6 +592,7 @@ sc_time CheckerGDDR5X::timeToSatisfyConstraints(Command command, const tlm_gener
 
 void CheckerGDDR5X::insert(Command command, const tlm_generic_payload& payload, int controllerID)
 {
+    rejectDDR5ModeCommand("CheckerGDDR5X", command);
     Rank rank = Rank(controllerID * memSpec.ranksPerChannel + static_cast<std::size_t>(ControllerExtension::getRank(payload)));
     BankGroup bankGroup = BankGroup(controllerID * memSpec.bankGroupsPerChannel + static_cast<std::size_t>(ControllerExtension::getBankGroup(payload)));
     Bank bank = Bank(controllerID * memSpec.banksPerChannel + static_cast<std::size_t>(ControllerExtension::getBank(payload)));

@@ -42,8 +42,26 @@
 #include <string>
 #include <utility>
 
+#ifdef DDR5_SIM
+#include <DRAMSys/configuration/memspec/MemSpecDDR5.h>
+#endif
+
 namespace DRAMSys
 {
+
+#ifdef DDR5_SIM
+namespace
+{
+std::size_t getDimmRelative(const MemSpecDDR5& ddr5Spec,
+                            const tlm::tlm_generic_payload& trans)
+{
+    const auto* controllerExt = trans.get_extension<ControllerExtension>();
+    const std::size_t rank =
+        controllerExt != nullptr ? static_cast<std::size_t>(controllerExt->getRank()) : 0U;
+    return rank / ddr5Spec.ranksPerDIMM;
+}
+} // namespace
+#endif
 
 void Phy::sanityCheckChannelMapping() {
     // logical channels must not be mapped to non-existing physical channels
@@ -76,6 +94,19 @@ Phy::Phy(sc_core::sc_module_name const& name,
     sanityCheckChannelMapping();
 };
 
+Phy::Phy(sc_core::sc_module_name const& name,
+         bool channelMappingActive,
+         int numberOfChannels,
+         const MemSpec& memSpec,
+         ChannelMapping::IdMappingFunc idMappingFunc) :
+    Phy(name, channelMappingActive, numberOfChannels, std::move(idMappingFunc))
+{
+    this->memSpec = &memSpec;
+#ifdef DDR5_SIM
+    ddr5Spec = dynamic_cast<const MemSpecDDR5*>(&memSpec);
+#endif
+}
+
 int Phy::getPhysicalChannel(int logicalChannel) const
 {
     return channelMappingActive ? idMappingFunc(logicalChannel) : logicalChannel;
@@ -91,9 +122,66 @@ bool Phy::isPhysicalChannelUsed(int physicalChannel) const
     return false;
 }
 
+sc_core::sc_time Phy::getPhyCommandDelay(const tlm::tlm_generic_payload& trans) const
+{
+#ifdef DDR5_SIM
+    if (ddr5Spec != nullptr)
+        return ddr5Spec->getPhyCommandDelay(getDimmRelative(*ddr5Spec, trans));
+#else
+    static_cast<void>(trans);
+#endif
+    return sc_core::SC_ZERO_TIME;
+}
+
+sc_core::sc_time Phy::getPhyReadDelay(const tlm::tlm_generic_payload& trans) const
+{
+#ifdef DDR5_SIM
+    if (ddr5Spec != nullptr)
+        return ddr5Spec->getPhyReadDelay(getDimmRelative(*ddr5Spec, trans));
+#else
+    static_cast<void>(trans);
+#endif
+    return sc_core::SC_ZERO_TIME;
+}
+
+sc_core::sc_time Phy::getPhyWriteDelay(const tlm::tlm_generic_payload& trans) const
+{
+#ifdef DDR5_SIM
+    if (ddr5Spec != nullptr)
+        return ddr5Spec->getPhyWriteDelay(getDimmRelative(*ddr5Spec, trans));
+#else
+    static_cast<void>(trans);
+#endif
+    return sc_core::SC_ZERO_TIME;
+}
+
+TimeInterval
+Phy::getHostDataStrobeInterval(Command command,
+                               const tlm::tlm_generic_payload& trans) const
+{
+#ifdef DDR5_SIM
+    if (ddr5Spec != nullptr)
+        return ddr5Spec->getHostDataStrobeInterval(command, getDimmRelative(*ddr5Spec, trans));
+#endif
+    if (memSpec != nullptr)
+        return memSpec->getIntervalOnDataStrobe(command, trans);
+    return {};
+}
+
 void Phy::b_transport(int id, tlm::tlm_generic_payload& trans, sc_core::sc_time& delay)
 {
+    const auto* commandExt = trans.get_extension<CommandExtension>();
+    const bool readCommand =
+        commandExt != nullptr
+            ? (commandExt->command == Command::RD || commandExt->command == Command::RDA ||
+               commandExt->command == Command::MRR)
+            : trans.is_read();
+
+    // The command delay applies to every transaction; read data also crosses the return path.
+    delay += getPhyCommandDelay(trans);
     iSocket[getPhysicalChannel(id)]->b_transport(trans, delay);
+    if (readCommand)
+        delay += getPhyReadDelay(trans);
 
     trans.set_response_status(tlm::TLM_OK_RESPONSE);
 }
