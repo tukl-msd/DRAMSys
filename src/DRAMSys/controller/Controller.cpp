@@ -59,6 +59,7 @@
 #include "DRAMSys/controller/scheduler/SchedulerGrpFrFcfs.h"
 #include "DRAMSys/controller/scheduler/SchedulerGrpFrFcfsWm.h"
 #include "DRAMSys/ecc/InlineEcc.h"
+#include "DRAMSys/simulation/Phy.h"
 #include "DRAMSys/statistics/Stat.h"
 
 #include "DRAMSys/controller/checker/CheckerDDR3.h"    // IWYU pragma: keep
@@ -102,13 +103,15 @@ Controller::Controller(const sc_module_name& name,
                        const MemSpec& memSpec,
                        const SimConfig& simConfig,
                        const AddressDecoder& addressDecoder,
-                       CheckerIF& checker) :
+                       CheckerIF& checker,
+                       const Phy& phy) :
     sc_module(name),
     config(config),
     memSpec(memSpec),
     simConfig(simConfig),
     addressDecoder(addressDecoder),
     checker(checker),
+    phy(phy),
     controllerID(controllerID),
     gearing(config.gearing),
     windowSizeTime(simConfig.windowSize * memSpec.tCK),
@@ -131,6 +134,15 @@ Controller::Controller(const sc_module_name& name,
     idleTimeCollector.start();
 
     ranksNumberOfPayloads = ControllerVector<Rank, unsigned>(memSpec.ranksPerChannel);
+    pendingModeRegisterReads =
+        ControllerVector<Rank, std::deque<PendingModeRegisterRead>>(memSpec.ranksPerChannel);
+    prechargeAllPayloads.reserve(memSpec.ranksPerChannel);
+    for (unsigned rankID = 0; rankID < memSpec.ranksPerChannel; rankID++)
+    {
+        auto payload = std::make_unique<tlm_generic_payload>();
+        setUpDummy(*payload, UINT64_MAX - rankID, Rank(rankID));
+        prechargeAllPayloads.push_back(std::move(payload));
+    }
 
     // instantiate scheduler and command mux
     if (config.scheduler == McConfig::Scheduler::Fifo)
@@ -309,6 +321,51 @@ void Controller::recordBufferDepth()
     }
 }
 
+bool Controller::rankBanksPrecharged(Rank rank) const
+{
+    for (const auto* it : bankMachinesOnRank[rank])
+    {
+        if (it->isActivated())
+            return false;
+    }
+    return true;
+}
+
+std::optional<ReadyCommand> Controller::getPendingModeRegisterReadCommand(Rank rank)
+{
+    if (pendingModeRegisterReads[rank].empty() ||
+        ranksNumberOfPayloads[rank] != pendingModeRegisterReads[rank].size())
+        return std::nullopt;
+
+    if (!rankBanksPrecharged(rank))
+    {
+        return ReadyCommand{Command::PREAB,
+                            prechargeAllPayloads[static_cast<std::size_t>(rank)].get(),
+                            SC_ZERO_TIME};
+    }
+    const auto& pending = pendingModeRegisterReads[rank].front();
+    ControllerExtension::setChannelPayloadID(*pending.trans, nextChannelPayloadIDToAppend);
+    return ReadyCommand{pending.command, pending.trans, SC_ZERO_TIME};
+}
+
+sc_time Controller::getResponseDelay(Command command, const tlm_generic_payload& trans) const
+{
+    const bool readCommand = command == Command::MRR || trans.is_read();
+    sc_time responseDelay = config.phyDelayFw +
+                            memSpec.getIntervalOnDataStrobe(command, trans).end +
+                            (readCommand ? config.phyDelayBw : SC_ZERO_TIME) +
+                            config.thinkDelayBw;
+#ifdef DDR5_SIM
+    if (dynamic_cast<const MemSpecDDR5*>(&memSpec) != nullptr)
+    {
+        responseDelay = phy.getHostDataStrobeInterval(command, trans).end + config.thinkDelayBw;
+        if (!readCommand)
+            responseDelay += phy.getPhyWriteDelay(trans);
+    }
+#endif
+    return responseDelay;
+}
+
 void Controller::controllerMethod()
 {
     // Compute and report BufferDepth
@@ -362,6 +419,11 @@ void Controller::controllerMethod()
                 if (nextCommand.command != Command::NOP)
                     readyCommands.emplace_back(nextCommand);
             }
+
+            // (4.4) Check for a pending mode-register read once rank traffic has drained
+            auto mrrCommand = getPendingModeRegisterReadCommand(rank);
+            if (mrrCommand.has_value())
+                readyCommands.emplace_back(*mrrCommand);
         }
     }
 
@@ -428,6 +490,17 @@ void Controller::controllerMethod()
                 numberOfActivates++;
             }
 
+            sc_time commandDelay = config.phyDelayFw;
+#ifdef DDR5_SIM
+            const auto* ddr5Spec = dynamic_cast<const MemSpecDDR5*>(&memSpec);
+            if (ddr5Spec != nullptr)
+            {
+                const std::size_t dimmRelative =
+                    static_cast<std::size_t>(rank) / ddr5Spec->ranksPerDIMM;
+                // The Phy block adds the per-DIMM PHY command delay on the transport path.
+                commandDelay = ddr5Spec->tRCDLatency[dimmRelative];
+            }
+#endif
             if (command.isCasCommand())
             {
                 numberOfCasCommands++;
@@ -442,14 +515,8 @@ void Controller::controllerMethod()
                 scheduler->removeRequest(*trans);
                 manageRequests(config.thinkDelayFw);
 
-                sc_time phyDelayBwEff = trans->is_read()
-                                ? config.phyDelayBw
-                                : SC_ZERO_TIME;
-
                 respQueue->insertPayload(trans,
-                                         sc_time_stamp() + config.phyDelayFw +
-                                             memSpec.getIntervalOnDataStrobe(command, *trans).end +
-                                             phyDelayBwEff + config.thinkDelayBw);
+                                         sc_time_stamp() + getResponseDelay(command, *trans));
 
                 sc_time triggerTime = respQueue->getTriggerTime();
                 if (triggerTime != sc_max_time())
@@ -457,10 +524,25 @@ void Controller::controllerMethod()
 
                 ranksNumberOfPayloads[rank]--; // TODO: move to a different place?
             }
+            else if (command == Command::MRR)
+            {
+                auto& pending = pendingModeRegisterReads[rank];
+                assert(!pending.empty() && pending.front().trans == trans);
+                pending.pop_front();
+                nextChannelPayloadIDToAppend++;
+
+                respQueue->insertPayload(trans,
+                                         sc_time_stamp() + getResponseDelay(command, *trans));
+                sc_time triggerTime = respQueue->getTriggerTime();
+                if (triggerTime != sc_max_time())
+                    dataResponseEvent.notify(triggerTime - sc_time_stamp());
+
+                ranksNumberOfPayloads[rank]--;
+            }
             if (ranksNumberOfPayloads[rank] == 0)
                 powerDownManagers[rank]->triggerEntry();
 
-            auto delay = config.phyDelayFw;
+            auto delay = commandDelay;
             CommandExtension ext{command, static_cast<Channel>(controllerID)};
             trans->set_extension<CommandExtension>(&ext);
             iSocket->b_transport(*trans, delay);
@@ -514,6 +596,17 @@ void Controller::controllerMethod()
                 timeForNextTrigger = std::min(timeForNextTrigger, localTime);
         }
     }
+    for (unsigned rankID = 0; rankID < memSpec.ranksPerChannel; rankID++)
+    {
+        auto nextCommand = getPendingModeRegisterReadCommand(Rank(rankID));
+        if (nextCommand.has_value())
+        {
+            localTime = checker.timeToSatisfyConstraints(
+                nextCommand->command, *nextCommand->trans, controllerID);
+            if (!(localTime == sc_time_stamp() && readyCmdBlocked))
+                timeForNextTrigger = std::min(timeForNextTrigger, localTime);
+        }
+    }
 
     if (timeForNextTrigger != sc_max_time())
         controllerEvent.notify(timeForNextTrigger - sc_time_stamp());
@@ -562,6 +655,13 @@ void Controller::b_transport(tlm_generic_payload& trans, sc_time& delay)
         printedWarning = true;
     }
 
+    const auto* requestCommand = trans.get_extension<CommandExtension>();
+    const bool modeRegisterRead =
+        requestCommand != nullptr && requestCommand->command == Command::MRR;
+    const Command command =
+        modeRegisterRead ? requestCommand->command
+                         : Command(trans.is_write() ? Command::WR : Command::RD);
+
     delay += trans.is_write() ? config.blockingWriteDelay : config.blockingReadDelay;
 
     DecodedAddress decodedAddress = addressDecoder.decodeAddress(trans.get_address());
@@ -580,8 +680,7 @@ void Controller::b_transport(tlm_generic_payload& trans, sc_time& delay)
     trans.set_extension<ControllerExtension>(&controllerExt);
 
     // Create dummy command for b_transport
-    CommandExtension ext{trans.is_write() ? Command::WR : Command::RD,
-                         static_cast<Channel>(controllerID)};
+    CommandExtension ext{command, static_cast<Channel>(controllerID)};
     trans.set_extension<CommandExtension>(&ext);
     iSocket->b_transport(trans, delay);
     trans.clear_extension<CommandExtension>();
@@ -597,15 +696,60 @@ void Controller::manageRequests(const sc_time& delay)
 {
     if (transToAcquire.payload != nullptr && transToAcquire.arrival <= sc_time_stamp())
     {
+        const auto* requestCommand = transToAcquire.payload->get_extension<CommandExtension>();
+        const bool modeRegisterRead =
+            requestCommand != nullptr && requestCommand->command == Command::MRR;
+        const Command mrrCommand =
+            modeRegisterRead ? requestCommand->command : Command(Command::NOP);
         unsigned requiredBufferEntries =
-            transToAcquire.payload->get_data_length() / memSpec.maxBytesPerBurst;
-        if (scheduler->hasBufferSpace(requiredBufferEntries))
+            modeRegisterRead
+                ? 0
+                : transToAcquire.payload->get_data_length() / memSpec.maxBytesPerBurst;
+        if (modeRegisterRead || scheduler->hasBufferSpace(requiredBufferEntries))
         {
             if (totalNumberOfPayloads == 0)
                 idleTimeCollector.end();
             totalNumberOfPayloads++; // seems to be ok
 
             transToAcquire.payload->acquire();
+
+            if (modeRegisterRead)
+            {
+                transToAcquire.payload->clear_extension<CommandExtension>();
+                DecodedAddress decodedAddress =
+                    addressDecoder.decodeAddress(transToAcquire.payload->get_address());
+                if (!addressDecoder.isAddressValid(memSpec, decodedAddress))
+                {
+                    SC_REPORT_WARNING("Controller",
+                                      ("Address " +
+                                       std::to_string(transToAcquire.payload->get_address()) +
+                                       " invalid)")
+                                          .c_str());
+                }
+                // MRR waits for rank traffic, so it takes a payload ID only when it is ready to issue.
+                ControllerExtension::setAutoExtension(*transToAcquire.payload,
+                                                      0,
+                                                      Rank(decodedAddress.rank),
+                                                      Stack(decodedAddress.stack),
+                                                      BankGroup(decodedAddress.bankgroup),
+                                                      Bank(decodedAddress.bank),
+                                                      Row(decodedAddress.row),
+                                                      Column(decodedAddress.column),
+                                                      memSpec.maxBurstLength,
+                                                      Bank(0));
+                Rank rank = Rank(decodedAddress.rank);
+                if (ranksNumberOfPayloads[rank] == 0)
+                    powerDownManagers[rank]->triggerExit();
+                ranksNumberOfPayloads[rank]++;
+                pendingModeRegisterReads[rank].push_back({transToAcquire.payload, mrrCommand});
+
+                transToAcquire.payload->set_response_status(TLM_OK_RESPONSE);
+                tlm_phase bwPhase = END_REQ;
+                sc_time bwDelay = delay;
+                sendToFrontend(*transToAcquire.payload, bwPhase, bwDelay);
+                transToAcquire.payload = nullptr;
+                return;
+            }
 
             // The following logic assumes that transactions are naturally aligned
             const uint64_t address = transToAcquire.payload->get_address();

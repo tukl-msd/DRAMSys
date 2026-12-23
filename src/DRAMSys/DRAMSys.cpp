@@ -162,8 +162,11 @@ DRAMSys::DRAMSys(const sc_core::sc_module_name& name,
     arbiter(createArbiter()),
     dram(std::make_unique<Dram>(
         "Dram", &backingStore, memSpec.get(), simconfig.powerAnalysis, &DRAMPowerMappings)),
-    checker(createChecker(*memSpec)),
-    phy(std::make_unique<Phy>("Phy", simconfig.efficiencyMode, memSpec->numberOfChannels)),
+    checker(createChecker(*memSpec, *mcConfig)),
+    phy(std::make_unique<Phy>("Phy",
+                              simconfig.efficiencyMode,
+                              memSpec->numberOfChannels,
+                              *memSpec)),
     stats(*this)
 {
     printLogo();
@@ -204,7 +207,8 @@ DRAMSys::DRAMSys(const sc_core::sc_module_name& name,
                                          *memSpec,
                                          *simConfig,
                                          *addressDecoder,
-                                         *checker));
+                                         *checker,
+                                         *phy));
     }
 
     // Create DRAMPowerAdapters
@@ -481,7 +485,8 @@ std::unique_ptr<Arbiter> DRAMSys::createArbiter()
     return {};
 }
 
-std::unique_ptr<CheckerIF> DRAMSys::createChecker(MemSpec const& memSpec)
+std::unique_ptr<CheckerIF> DRAMSys::createChecker(MemSpec const& memSpec,
+                                                  McConfig const& mcConfig)
 {
     std::unique_ptr<CheckerIF> checker;
 
@@ -529,7 +534,8 @@ std::unique_ptr<CheckerIF> DRAMSys::createChecker(MemSpec const& memSpec)
 #ifdef DDR5_SIM
     else if (memSpec.memoryType == DRAMUtils::MemSpec::MemSpecDDR5::id)
     {
-        checker = std::make_unique<CheckerDDR5>(dynamic_cast<const MemSpecDDR5&>(memSpec));
+        checker = std::make_unique<CheckerDDR5>(dynamic_cast<const MemSpecDDR5&>(memSpec),
+                                                mcConfig);
     }
 #endif
 #ifdef LPDDR5_SIM

@@ -48,6 +48,7 @@ add_library(dramsys
     DRAMSys/configuration/memspec/MemSpec.cpp
     DRAMSys/configuration/memspec/MemSpecDDR3.cpp
     DRAMSys/configuration/memspec/MemSpecDDR4.cpp
+    DRAMSys/configuration/memspec/MemSpecDDR5.cpp
     DRAMSys/configuration/memspec/MemSpecGDDR5.cpp
     DRAMSys/configuration/memspec/MemSpecGDDR5X.cpp
     DRAMSys/configuration/memspec/MemSpecGDDR6.cpp
@@ -62,6 +63,7 @@ add_library(dramsys
     DRAMSys/controller/McConfig.cpp
     DRAMSys/controller/checker/CheckerDDR3.cpp
     DRAMSys/controller/checker/CheckerDDR4.cpp
+    DRAMSys/controller/checker/CheckerDDR5.cpp
     DRAMSys/controller/checker/CheckerGDDR5.cpp
     DRAMSys/controller/checker/CheckerGDDR5X.cpp
     DRAMSys/controller/checker/CheckerGDDR6.cpp
@@ -159,6 +161,7 @@ string(TIMESTAMP CURRENT_YEAR "%Y")
 target_compile_definitions(dramsys PRIVATE
     DRAMSYS_VERSION="${DRAMSys_VERSION}"
     DRAMSYS_YEAR="${CURRENT_YEAR}"
+    DDR5_SIM
 )
 
 target_link_libraries(dramsys

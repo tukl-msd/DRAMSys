@@ -78,10 +78,13 @@ DRAMPowerAdapter::PowerData DRAMPowerAdapter::computePowerData()
     std::visit(
         [this, &data](auto& var)
         {
-            data.coreEnergy = var.calcCoreEnergy(var.getLastCommandTime()).total();
-            data.interfaceEnergy = var.calcInterfaceEnergy(var.getLastCommandTime()).total();
+            const auto lastCommandTime = var.getLastCommandTime();
+            const auto coreEnergy = var.calcCoreEnergy(lastCommandTime);
+            data.coreEnergy = coreEnergy.total();
+            data.selfRefreshEnergy = coreEnergy.E_sref;
+            data.interfaceEnergy = var.calcInterfaceEnergy(lastCommandTime).total();
             data.totalEnergy = data.coreEnergy + data.interfaceEnergy;
-            double time = var.getLastCommandTime();
+            double time = lastCommandTime;
             time *= tCK.to_seconds();
             data.averagePower = data.totalEnergy / time;
         },
@@ -95,6 +98,8 @@ DRAMPowerAdapter::PowerStats::PowerStats(DRAMPowerAdapter const& adapter) :
         "TotalEnergy", "Total energy consumed by the memory", Stats::Quantity::Energy)),
     coreEnergy(addStat<Stats::ScalarStat>(
         "CoreEnergy", "Energy consumed by the memory core", Stats::Quantity::Energy)),
+    selfRefreshEnergy(addStat<Stats::ScalarStat>(
+        "SelfRefreshEnergy", "Energy consumed by the memory during self-refresh", Stats::Quantity::Energy)),
     interfaceEnergy(addStat<Stats::ScalarStat>(
         "InterfaceEnergy", "Energy consumed by the memory interface", Stats::Quantity::Energy)),
     averagePower(addStat<Stats::ScalarStat>(
@@ -107,6 +112,7 @@ void DRAMPowerAdapter::updateStats()
     PowerData data = computePowerData();
     stats.totalEnergy = data.totalEnergy;
     stats.coreEnergy = data.coreEnergy;
+    stats.selfRefreshEnergy = data.selfRefreshEnergy;
     stats.interfaceEnergy = data.interfaceEnergy;
     stats.averagePower = data.averagePower;
 }

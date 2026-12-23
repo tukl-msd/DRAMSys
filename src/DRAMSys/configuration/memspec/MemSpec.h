@@ -115,6 +115,8 @@ public:
 
     [[nodiscard]] sc_core::sc_time getCommandLength(Command command) const;
     [[nodiscard]] double getCommandLengthInCycles(Command command) const;
+    [[nodiscard]] virtual sc_core::sc_time getHostCommandLength(Command command) const;
+    [[nodiscard]] virtual double getHostCommandLengthInCycles(Command command) const;
     [[nodiscard]] uint64_t getSimMemSizeInBytes() const;
     [[nodiscard]] double getMaxBandwidth() const;
 

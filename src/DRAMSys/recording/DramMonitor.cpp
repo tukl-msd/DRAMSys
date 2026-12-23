@@ -96,7 +96,7 @@ void DramMonitor::b_transport(tlm::tlm_generic_payload& trans, sc_core::sc_time&
         command_strobe_id,
     });
 
-    if (ext->command.isCasCommand())
+    if (ext->command.isCasCommand() || ext->command == Command::MRR)
     {
         auto interval = memspec->getIntervalOnDataStrobe(ext->command, trans);
         recorder->record(DataStrobeRecord{

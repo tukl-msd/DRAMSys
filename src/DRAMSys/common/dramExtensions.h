@@ -167,6 +167,7 @@ public:
     static void setBank(const tlm::tlm_generic_payload& trans, Bank bank);
     static Bank getDualBank(const tlm::tlm_generic_payload& trans);
     static void setDualBank(const tlm::tlm_generic_payload& trans, Bank dualBank);
+    static void setChannelPayloadID(const tlm::tlm_generic_payload& trans, uint64_t id);
 
     ControllerExtension(uint64_t channelPayloadID,
                         Rank rank,

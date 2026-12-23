@@ -56,6 +56,7 @@ class NBTransportTable
 {
 public:
     NBTransportTable(Database& database);
+    ~NBTransportTable();
 
     void record(TlmATRecord const& record);
 

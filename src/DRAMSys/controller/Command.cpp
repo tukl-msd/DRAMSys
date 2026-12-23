@@ -48,7 +48,7 @@ namespace DRAMSys
 
 std::string Command::toString() const
 {
-    assert(type >= 0 && type < END_ENUM); // TODO < END_ENUM && type >= 0
+    assert(type < END_ENUM);
     static std::array<std::string, END_ENUM> stringOfCommand = {
         "NOP",    // 0
         "RD",     // 1
@@ -77,6 +77,11 @@ std::string Command::toString() const
         "PDXA",   // 24
         "PDXP",   // 25
         "SREFEX", // 26
+        "MRR",    // 27
+        "MRW",    // 28
+        "MPC",    // 29
+        "VREFCA", // 30
+        "VREFCS", // 31
     };
     return stringOfCommand[type];
 }
@@ -88,50 +93,80 @@ unsigned Command::numberOfCommands()
 
 bool Command::isBankCommand() const
 {
-    assert(type >= NOP && type <= SREFEX);
+    assert(type < END_ENUM);
     return (type <= RFMPB);
 }
 
 bool Command::is2BankCommand() const
 {
-    assert(type >= NOP && type <= SREFEX);
+    assert(type < END_ENUM);
     return (type >= REFP2B && type <= RFMP2B);
 }
 
 bool Command::isDualBankCommand() const
 {
-    assert(type >= NOP && type <= SREFEX);
+    assert(type < END_ENUM);
     return (type >= REFDB && type <= RFMDB);
 }
 
 bool Command::isGroupCommand() const
 {
-    assert(type >= NOP && type <= SREFEX);
+    assert(type < END_ENUM);
     return (type >= PRESB && type <= RFMSB);
 }
 
 bool Command::isRankCommand() const
 {
-    assert(type >= NOP && type <= SREFEX);
+    assert(type < END_ENUM);
     return (type >= PREAB);
 }
 
 bool Command::isCasCommand() const
 {
-    assert(type >= NOP && type <= SREFEX);
+    assert(type < END_ENUM);
     return (type <= MWRA);
 }
 
 bool Command::isRasCommand() const
 {
-    assert(type >= NOP && type <= SREFEX);
-    return (type >= ACT);
+    assert(type < END_ENUM);
+    // DDR5 mode commands share the CA bus and are neither RAS nor CAS commands.
+    return (type >= ACT && type <= SREFEX);
 }
 
 bool Command::isPowerDownOrSelfRefreshCommand() const
 {
-    assert(type >= NOP && type <= SREFEX);
+    assert(type < END_ENUM);
     return (type >= PDEA && type <= SREFEX);
+}
+
+bool Command::isModeRegisterOrMpcCommand() const
+{
+    assert(type < END_ENUM);
+    return (type >= MRR && type <= VREFCS);
+}
+
+bool Command::isSupportedMpcOpcode(uint8_t opcode)
+{
+    if (opcode <= MPC_ECS || opcode == MPC_REFRTTAP)
+        return true;
+    return (opcode >= MPC_RTTCKA_FIRST && opcode <= MPC_RTTCAB_LAST) ||
+           (opcode >= MPC_DQSRTTPARK_FIRST && opcode <= MPC_RTTPARK_LAST) ||
+           (opcode >= MPC_PDAENID_FIRST && opcode <= MPC_CONFIGTDLLK_LAST) ||
+           opcode == MPC_CSGEARDOWN;
+}
+
+bool Command::mpcRequiresAllBanksIdle(uint8_t opcode)
+{
+    return opcode <= MPC_CATM || opcode == MPC_PDAENPX || opcode == MPC_PDAENPE ||
+           opcode == MPC_ECS || opcode == MPC_REFRTTAP ||
+           (opcode >= MPC_DQSRTTPARK_FIRST && opcode <= MPC_PDASLID_LAST) ||
+           opcode == MPC_CSGEARDOWN;
+}
+
+bool Command::isDfeModeRegister(uint8_t address)
+{
+    return address >= kDfeModeRegisterFirst && address <= kDfeModeRegisterLast;
 }
 
 [[nodiscard]] DRAMPower::CmdType Command::toDRAMPowerCommand() const
@@ -164,6 +199,11 @@ bool Command::isPowerDownOrSelfRefreshCommand() const
         DRAMPower::CmdType::PDXA,   // 24
         DRAMPower::CmdType::PDXP,   // 25
         DRAMPower::CmdType::SREFEX, // 26
+        DRAMPower::CmdType::NOP,    // 27, MRR
+        DRAMPower::CmdType::NOP,    // 28, MRW
+        DRAMPower::CmdType::NOP,    // 29, MPC
+        DRAMPower::CmdType::NOP,    // 30, VREFCA
+        DRAMPower::CmdType::NOP,    // 31, VREFCS
     };
 
     return lut[this->type];

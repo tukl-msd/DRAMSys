@@ -41,6 +41,7 @@
 #include <DRAMSys/controller/Command.h>
 #include <DRAMSys/simulation/SimConfig.h>
 
+#include <cstddef>
 #include <functional>
 
 #include <systemc>
@@ -51,6 +52,8 @@
 namespace DRAMSys
 {
 
+class MemSpecDDR5;
+
 namespace ChannelMapping
 {
     using IdMappingFunc = std::function<int(int)>;
@@ -60,11 +63,12 @@ namespace ChannelMapping
     inline IdMappingFunc LPDDR6EfficiencyModeMapping = [](int id) { return id - id % 2; };
 }
 
-// Routes the commands of each logical channel (controller) to a physical channel (DRAM).
+// Routes the commands of each logical channel (controller) to a physical channel (DRAM) and
+// applies DDR5 PHY timing on the transport path.
 //
 // With the channel mapping active (efficiency mode), the commands are routed according to
-// idMappingFunc. The Phy only forwards the commands. Which physical channels are unused can be
-// queried with isPhysicalChannelUsed() (e.g. to switch off their DRAMPower interfaces).
+// idMappingFunc. Which physical channels are unused can be queried with
+// isPhysicalChannelUsed() (e.g. to switch off their DRAMPower interfaces).
 class Phy : sc_core::sc_module
 {
 public:
@@ -78,6 +82,13 @@ public:
         int numberOfChannels,
         ChannelMapping::IdMappingFunc idMappingFunc = ChannelMapping::LPDDR6EfficiencyModeMapping);
 
+    // The MemSpec supplies the per-DIMM DDR5 PHY delays used on the transport path.
+    Phy(sc_core::sc_module_name const& name,
+        bool channelMappingActive,
+        int numberOfChannels,
+        const MemSpec& memSpec,
+        ChannelMapping::IdMappingFunc idMappingFunc = ChannelMapping::LPDDR6EfficiencyModeMapping);
+
     // Only changes the routing. Use DRAMSys::setChannelMapping() to keep the DRAMPower
     // interfaces consistent.
     void setChannelMappingActive(bool active) { channelMappingActive = active; }
@@ -88,6 +99,19 @@ public:
     // A physical channel is in use if at least one logical channel is routed to it.
     [[nodiscard]] bool isPhysicalChannelUsed(int physicalChannel) const;
 
+    // DDR5 PHY timing for the DIMM addressed by the transaction. Without a DDR5 MemSpec
+    // these delays are zero. The write delay is a launch offset and does not extend the
+    // command path delay applied by b_transport.
+    [[nodiscard]] sc_core::sc_time
+    getPhyCommandDelay(const tlm::tlm_generic_payload& trans) const;
+    [[nodiscard]] sc_core::sc_time
+    getPhyReadDelay(const tlm::tlm_generic_payload& trans) const;
+    [[nodiscard]] sc_core::sc_time
+    getPhyWriteDelay(const tlm::tlm_generic_payload& trans) const;
+    [[nodiscard]] TimeInterval
+    getHostDataStrobeInterval(Command command,
+                              const tlm::tlm_generic_payload& trans) const;
+
 private:
     void b_transport(int id, tlm::tlm_generic_payload& trans, sc_core::sc_time& delay);
     unsigned int transport_dbg(int id, tlm::tlm_generic_payload& trans);
@@ -97,6 +121,8 @@ private:
     bool channelMappingActive;
     int numberOfChannels;
     ChannelMapping::IdMappingFunc idMappingFunc;
+    const MemSpec* memSpec = nullptr;
+    const MemSpecDDR5* ddr5Spec = nullptr;
 };
 
 } // namespace DRAMSys

@@ -156,7 +156,8 @@ private:
                                                   const AddressDecoder& addressDecoder);
     void createDRAMPowers(const DRAMUtils::MemSpec::MemSpecVariant& memSpecVar);
     void updateDRAMPowerInterfaces(const sc_core::sc_time& delay);
-    static std::unique_ptr<CheckerIF> createChecker(MemSpec const& memSpec);
+    static std::unique_ptr<CheckerIF>
+    createChecker(MemSpec const& memSpec, McConfig const& mcConfig);
 
     std::unique_ptr<Arbiter> createArbiter();
 

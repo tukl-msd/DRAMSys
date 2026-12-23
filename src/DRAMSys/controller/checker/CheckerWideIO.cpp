@@ -70,6 +70,7 @@ CheckerWideIO::CheckerWideIO(const MemSpecWideIO& memSpec) : memSpec(memSpec)
 
 sc_time CheckerWideIO::timeToSatisfyConstraints(Command command, const tlm_generic_payload& payload, int controllerID) const
 {
+    rejectDDR5ModeCommand("CheckerWideIO", command);
     Rank rank = Rank(controllerID * memSpec.ranksPerChannel + static_cast<std::size_t>(ControllerExtension::getRank(payload)));
     Bank bank = Bank(controllerID * memSpec.banksPerChannel + static_cast<std::size_t>(ControllerExtension::getBank(payload)));
 
@@ -443,6 +444,7 @@ sc_time CheckerWideIO::timeToSatisfyConstraints(Command command, const tlm_gener
 
 void CheckerWideIO::insert(Command command, const tlm_generic_payload& payload, int controllerID)
 {
+    rejectDDR5ModeCommand("CheckerWideIO", command);
     Rank rank = Rank(controllerID * memSpec.ranksPerChannel + static_cast<std::size_t>(ControllerExtension::getRank(payload)));
     Bank bank = Bank(controllerID * memSpec.banksPerChannel + static_cast<std::size_t>(ControllerExtension::getBank(payload)));
 

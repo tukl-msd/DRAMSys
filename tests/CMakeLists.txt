@@ -7,6 +7,7 @@ add_executable(tests_dramsys
     cache/tests_cache.cpp
     cache/TargetMemory.cpp
     cache/CacheInitiator.cpp
+    ddr5/test_ddr5.cpp
     storage/test_storage.cpp
     storage/ListInitiator.cpp
     main.cpp
@@ -20,6 +21,7 @@ target_link_libraries(tests_dramsys
     nlohmann_json::nlohmann_json
     GTest::gtest
     GTest::gtest_main
+    SQLite3::SQLite3
 )
 
 gtest_discover_tests(tests_dramsys
