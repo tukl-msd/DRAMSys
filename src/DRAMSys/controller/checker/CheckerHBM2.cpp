@@ -76,6 +76,7 @@ CheckerHBM2::CheckerHBM2(const MemSpecHBM2& memSpec) : memSpec(memSpec)
 
 sc_time CheckerHBM2::timeToSatisfyConstraints(Command command, const tlm_generic_payload& payload, int controllerID) const
 {
+    rejectDDR5ModeCommand("CheckerHBM2", command);
     Bank bank = Bank(controllerID * memSpec.banksPerChannel + static_cast<std::size_t>(ControllerExtension::getBank(payload)));
     BankGroup bankGroup = BankGroup(controllerID * memSpec.bankGroupsPerChannel + static_cast<std::size_t>(ControllerExtension::getBankGroup(payload)));
     Rank rank = Rank(controllerID * memSpec.ranksPerChannel + static_cast<std::size_t>(ControllerExtension::getRank(payload)));
@@ -103,6 +104,7 @@ sc_time CheckerHBM2::timeToSatisfyConstraints(Command command, const tlm_generic
 
 void CheckerHBM2::insert(Command command, const tlm_generic_payload& payload, int controllerID)
 {
+    rejectDDR5ModeCommand("CheckerHBM2", command);
     const size_t channelRelative = controllerID;
     const size_t channelOffset = 0;
     const size_t bankOffset = controllerID * memSpec.banksPerChannel;
